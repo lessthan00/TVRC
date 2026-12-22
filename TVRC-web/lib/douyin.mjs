@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -10,7 +11,7 @@ const HELPER_SCRIPT = path.join(__dirname, '..', 'scripts', 'douyin_helper.py');
 const PYTHON_CANDIDATES = [
   process.env.TVRC_PYTHON_PATH,
   path.join(__dirname, '..', '.venv', 'bin', 'python'),
-  '/home/wsy/douyin-lead-platform/.venv/bin/python',
+  path.join(os.homedir(), 'douyin-lead-platform', '.venv', 'bin', 'python'),
   'python3',
 ].filter(Boolean);
 
@@ -87,6 +88,7 @@ export class DouyinClient {
     this._python = null;
     this._cookieFilePath = cookieFilePath || '';
     this._streamCache = new Map(); // awemeId -> { url, item, at }
+    this._inFlightStream = new Map(); // awemeId -> Promise
   }
 
   setCookieFile(filePath = '') {
@@ -165,10 +167,22 @@ export class DouyinClient {
     if (!forceRefresh && cached && Date.now() - cached.at < 15 * 60 * 1000) {
       return cached.url;
     }
-    const it = await this.getVideoInfo(awemeId);
-    if (!it?.playUrl || !isAllowedDouyinMediaUrl(it.playUrl)) {
-      throw new Error('未能解析到有效的抖音视频直链');
+    if (!forceRefresh) {
+      const existing = this._inFlightStream.get(awemeId);
+      if (existing) return existing;
     }
-    return it.playUrl;
+    const job = (async () => {
+      const it = await this.getVideoInfo(awemeId);
+      if (!it?.playUrl || !isAllowedDouyinMediaUrl(it.playUrl)) {
+        throw new Error('未能解析到有效的抖音视频直链');
+      }
+      return it.playUrl;
+    })();
+    this._inFlightStream.set(awemeId, job);
+    try {
+      return await job;
+    } finally {
+      this._inFlightStream.delete(awemeId);
+    }
   }
 }

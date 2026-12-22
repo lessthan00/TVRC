@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   BiliClient,
@@ -62,10 +64,11 @@ const TV_KEY_MAP = {
 
 const execFileAsync = promisify(execFile);
 
+const HOME_DIR = os.homedir();
 const ADB_CANDIDATES = [
   process.env.TVRC_ADB_PATH,
-  '/home/wsy/.local/bin/adb',
-  '/home/wsy/.local/platform-tools/adb',
+  path.join(HOME_DIR, '.local', 'bin', 'adb'),
+  path.join(HOME_DIR, '.local', 'platform-tools', 'adb'),
   '/usr/bin/adb',
   'adb',
 ].filter(Boolean);

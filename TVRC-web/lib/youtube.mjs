@@ -1,12 +1,14 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
 const YTDLP_CANDIDATES = [
   process.env.TVRC_YTDLP_PATH,
-  '/home/wsy/.local/bin/yt-dlp',
+  path.join(os.homedir(), '.local', 'bin', 'yt-dlp'),
   '/usr/local/bin/yt-dlp',
   '/usr/bin/yt-dlp',
   'yt-dlp',
@@ -109,6 +111,7 @@ export class YoutubeClient {
     this._bin = null;
     this._checked = false;
     this._hlsCache = new Map(); // videoId -> { data, at }
+    this._inFlightHls = new Map(); // videoId -> Promise
   }
 
   async resolveBinary() {
@@ -193,43 +196,55 @@ export class YoutubeClient {
     if (cached && Date.now() - cached.at < 25 * 60 * 1000) {
       return cached.data;
     }
-    const bin = await this.resolveBinary();
-    if (!bin) throw new Error('本机未安装 yt-dlp，暂无法解析 YouTube 视频流');
-    const { stdout } = await execFileAsync(
-      bin,
-      [
-        '-f',
-        '232+234/bestvideo[height<=720][protocol*=m3u8]+bestaudio[protocol*=m3u8]/best[height<=720][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]',
-        '--no-playlist',
-        '--no-warnings',
-        '-J',
-        `https://www.youtube.com/watch?v=${videoId}`,
-      ],
-      { timeout: 35000, maxBuffer: 12 * 1024 * 1024 }
-    );
-    const info = JSON.parse(stdout || '{}');
-    const rf = Array.isArray(info.requested_formats) ? info.requested_formats : [];
-    let data;
-    if (rf.length >= 2) {
-      const vFmt = rf[0];
-      const aFmt = rf[1];
-      data = {
-        mode: 'hls-dual',
-        videoUrl: vFmt.url,
-        audioUrl: aFmt.url,
-        resolution: vFmt.resolution || '1280x720',
-        bandwidth: Math.round((Number(vFmt.tbr || 1200) + Number(aFmt.tbr || 128)) * 1000),
-      };
-    } else if (info.url) {
-      data = {
-        mode: 'direct',
-        videoUrl: info.url,
-        contentType: info.ext === 'webm' ? 'video/webm' : 'video/mp4',
-      };
-    } else {
-      throw new Error('未能解析到可用的 YouTube 音视频流');
+    const existing = this._inFlightHls.get(videoId);
+    if (existing) return existing;
+
+    const job = (async () => {
+      const bin = await this.resolveBinary();
+      if (!bin) throw new Error('本机未安装 yt-dlp，暂无法解析 YouTube 视频流');
+      const { stdout } = await execFileAsync(
+        bin,
+        [
+          '-f',
+          '232+234/bestvideo[height<=720][protocol*=m3u8]+bestaudio[protocol*=m3u8]/best[height<=720][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]',
+          '--no-playlist',
+          '--no-warnings',
+          '-J',
+          `https://www.youtube.com/watch?v=${videoId}`,
+        ],
+        { timeout: 35000, maxBuffer: 12 * 1024 * 1024 }
+      );
+      const info = JSON.parse(stdout || '{}');
+      const rf = Array.isArray(info.requested_formats) ? info.requested_formats : [];
+      let data;
+      if (rf.length >= 2) {
+        const vFmt = rf[0];
+        const aFmt = rf[1];
+        data = {
+          mode: 'hls-dual',
+          videoUrl: vFmt.url,
+          audioUrl: aFmt.url,
+          resolution: vFmt.resolution || '1280x720',
+          bandwidth: Math.round((Number(vFmt.tbr || 1200) + Number(aFmt.tbr || 128)) * 1000),
+        };
+      } else if (info.url) {
+        data = {
+          mode: 'direct',
+          videoUrl: info.url,
+          contentType: info.ext === 'webm' ? 'video/webm' : 'video/mp4',
+        };
+      } else {
+        throw new Error('未能解析到可用的 YouTube 音视频流');
+      }
+      this._hlsCache.set(videoId, { data, at: Date.now() });
+      return data;
+    })();
+
+    this._inFlightHls.set(videoId, job);
+    try {
+      return await job;
+    } finally {
+      this._inFlightHls.delete(videoId);
     }
-    this._hlsCache.set(videoId, { data, at: Date.now() });
-    return data;
   }
 }

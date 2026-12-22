@@ -347,15 +347,16 @@ async function handleYoutubeRelay(req, res, urlObj) {
     if (!isAllowedYoutubeSegUrl(segUrl)) {
       return sendText(res, 403, 'segment host not allowed\n');
     }
+    const isHead = req.method === 'HEAD';
     const streamId = `yt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    engine.trackStreamStart(streamId, 'video', 'youtube');
+    engine.trackStreamStart(streamId, 'video', 'youtube', isHead);
     const ctrl = new AbortController();
     req.on('close', () => ctrl.abort());
     let failure = null;
     try {
       const hdrs = { 'User-Agent': LIVE_HEADERS['User-Agent'] };
       if (req.headers.range) hdrs.Range = req.headers.range;
-      const up = await fetch(segUrl, { headers: hdrs, signal: ctrl.signal });
+      const up = await fetch(segUrl, { method: isHead ? 'HEAD' : 'GET', headers: hdrs, signal: ctrl.signal });
       const respHdr = {
         'Content-Type': up.headers.get('content-type') || 'video/mp2t',
         'Accept-Ranges': 'bytes',
@@ -366,6 +367,10 @@ async function handleYoutubeRelay(req, res, urlObj) {
         if (v) respHdr[k] = v;
       }
       res.writeHead(up.status, respHdr);
+      if (isHead || !up.body) {
+        res.end();
+        return;
+      }
       for await (const chunk of up.body) {
         if (res.writableEnded || res.destroyed || ctrl.signal.aborted) break;
         const buf = Buffer.from(chunk);
@@ -378,7 +383,7 @@ async function handleYoutubeRelay(req, res, urlObj) {
       if (!res.headersSent) sendText(res, 502, 'youtube segment error\n');
       else res.destroy();
     } finally {
-      engine.trackStreamEnd(streamId, failure);
+      engine.trackStreamEnd(streamId, failure, isHead);
     }
     return;
   }
@@ -406,13 +411,14 @@ async function handleDouyinRelay(req, res, urlObj) {
     };
     if (req.headers.range) reqHeaders.Range = req.headers.range;
     let upstream = await fetch(mediaUrl, { headers: reqHeaders, signal: ctrl.signal, redirect: 'follow' });
-    // If signed CDN URL expired (403/410), refresh once via Playwright helper
+    // If signed CDN URL expired (403/410), discard old body and refresh once via Playwright helper
     if (upstream.status === 403 || upstream.status === 410) {
+      try { await upstream.body?.cancel(); } catch {}
       mediaUrl = await engine.douyin.resolveStreamUrl(id, true);
       if (!isAllowedDouyinMediaUrl(mediaUrl)) {
         return sendText(res, 403, 'douyin media host not allowed\n');
       }
-      upstream = await fetch(mediaUrl, { headers: reqHeaders, signal: ctrl.signal, redirect: 'follow' });
+      upstream = await fetch(mediaUrl, { headers: { ...reqHeaders }, signal: ctrl.signal, redirect: 'follow' });
     }
     const respHeaders = {
       'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
@@ -629,6 +635,13 @@ async function handleApi(req, res, urlObj) {
   }
 
   const libIdMatch = p.match(/^\/api\/library\/([^/]+)$/);
+  if (libIdMatch && m === 'GET') {
+    const id = decodeURIComponent(libIdMatch[1]);
+    const item = store.state.library.find((x) => x.id === id);
+    if (!item) return sendJson(res, 404, { ok: false, error: '条目不存在' });
+    return sendJson(res, 200, { ok: true, item });
+  }
+
   if (libIdMatch && m === 'DELETE') {
     const id = decodeURIComponent(libIdMatch[1]);
     const before = store.state.library.length;

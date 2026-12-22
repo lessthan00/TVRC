@@ -533,6 +533,39 @@ export class StateStore {
 
   getPublicState(playbackSnapshot, relayStats, roomLiveCache) {
     const cfg = { ...this.state.config };
+    // Keep SSE/state snapshots lightweight even when library holds 2000+ episode channels.
+    // Full episodes list is fetched on demand via GET /api/library/:id.
+    const slimLibrary = this.state.library.map((item) => {
+      const liveStatus =
+        item.kind === 'LIVE' && item.roomId && roomLiveCache?.[item.roomId]
+          ? roomLiveCache[item.roomId]
+          : null;
+      const epLen = Array.isArray(item.episodes) ? item.episodes.length : 0;
+      const bvLen = Array.isArray(item.bvids) ? item.bvids.length : 0;
+      const episodeCount = Math.max(epLen, bvLen);
+      const { episodes: _eps, bvids: _bvs, ...rest } = item;
+      return {
+        ...rest,
+        cover: item.cover || liveStatus?.cover || '',
+        episodeCount,
+        episodes: epLen <= 10 ? (item.episodes || []) : [],
+        isWebPage: isWebPageItem(item),
+        isCollection: item.kind === 'SERIES' || episodeCount > 1,
+        liveStatus,
+      };
+    });
+
+    const fullQueue = Array.isArray(playbackSnapshot?.queue) ? playbackSnapshot.queue : [];
+    const queueTotal = fullQueue.length;
+    const queueIndex = Number(playbackSnapshot?.index || 0);
+    const MAX_QUEUE_SNAPSHOT = 60;
+    let queueWindow = fullQueue;
+    let queueWindowStart = 0;
+    if (queueTotal > MAX_QUEUE_SNAPSHOT) {
+      queueWindowStart = Math.max(0, Math.min(queueIndex - 15, queueTotal - MAX_QUEUE_SNAPSHOT));
+      queueWindow = fullQueue.slice(queueWindowStart, queueWindowStart + MAX_QUEUE_SNAPSHOT);
+    }
+
     return {
       meta: {
         version: APP_VERSION,
@@ -544,28 +577,18 @@ export class StateStore {
         enabled: Boolean(this.state.auth?.enabled),
       },
       config: cfg,
-      library: this.state.library.map((item) => {
-        const liveStatus =
-          item.kind === 'LIVE' && item.roomId && roomLiveCache?.[item.roomId]
-            ? roomLiveCache[item.roomId]
-            : null;
-        return {
-          ...item,
-          cover: item.cover || liveStatus?.cover || '',
-          isWebPage: isWebPageItem(item),
-          isCollection:
-            item.kind === 'SERIES' ||
-            (Array.isArray(item.episodes) && item.episodes.length > 1) ||
-            (Array.isArray(item.bvids) && item.bvids.length > 1),
-          liveStatus,
-        };
-      }),
+      library: slimLibrary,
       schedules: this.state.schedules,
       monitors: this.state.monitors,
       records: this.state.records.slice(0, 80),
       traces: this.state.traces.slice(0, 120),
       resumeMap: this.state.resumeMap || {},
-      playback: playbackSnapshot,
+      playback: {
+        ...playbackSnapshot,
+        queue: queueWindow,
+        queueTotal,
+        queueWindowStart,
+      },
       relay: relayStats,
       errorCatalog: ERROR_CATALOG,
       liveQnChoices: LIVE_QN_CHOICES,

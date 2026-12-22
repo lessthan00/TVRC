@@ -25,6 +25,7 @@ const ui = {
   filter: '全部',
   search: '',
   expanded: new Set(),
+  episodesCache: new Map(),
   state: null,
   es: null,
   configDirty: false,
@@ -174,11 +175,19 @@ function renderDouyinCookieStatus(meta) {
 }
 
 async function refreshDouyinCookieStatus() {
+  const sec = $('#dyCookieSection');
+  const div = $('#dyCookieDivider');
   try {
     const r = await api('/api/douyin/cookie/status');
+    sec?.classList.remove('hidden');
+    div?.classList.remove('hidden');
     renderDouyinCookieStatus(r);
-  } catch {
-    // ignore when locked or unavailable
+  } catch (err) {
+    // Hide Web-only Douyin Cookie section cleanly on Android App (endpoint returns 404)
+    if (err?.status === 404 || String(err?.message || '').includes('404')) {
+      sec?.classList.add('hidden');
+      div?.classList.add('hidden');
+    }
   }
 }
 
@@ -770,20 +779,26 @@ function renderNowPlayingPage() {
 
   // Queue / Quick Pick card
   const qEl = $('#npQueueList');
+  const totalQ = Number(pb.queueTotal || qLen);
+  const qStart = Number(pb.queueWindowStart || 0);
   if (!isIdle && qLen > 0) {
-    $('#npQueueTitle').textContent = `播放队列 (${qLen})`;
+    $('#npQueueTitle').textContent = `播放队列 (${totalQ})`;
     $('#npQueueMeta').textContent =
-      qLen > 1 && isPlaying && pb.nextSwitchAtMs > 0 ? `下次切换 ${fmtCountdown(pb.nextSwitchAtMs)}` : (pb.repeat ? '循环中' : '');
+      totalQ > 1 && isPlaying && pb.nextSwitchAtMs > 0 ? `下次切换 ${fmtCountdown(pb.nextSwitchAtMs)}` : (pb.repeat ? '循环中' : '');
     qEl.innerHTML = pb.queue
       .map((item, idx) => {
-        const active = idx === pb.index;
-        return `<button type="button" class="queue-row ${active ? 'active' : ''}" data-q-idx="${idx}">
-          <span class="queue-idx">${active ? '▶' : idx + 1}</span>
+        const realIdx = qStart + idx;
+        const active = realIdx === pb.index;
+        return `<button type="button" class="queue-row ${active ? 'active' : ''}" data-q-idx="${realIdx}">
+          <span class="queue-idx">${active ? '▶' : realIdx + 1}</span>
           <span class="queue-name">${esc(item.title)}</span>
           <span class="muted" style="font-size:11px">${item.kind === 'LIVE' ? '直播' : '视频'}</span>
         </button>`;
       })
       .join('');
+    if (totalQ > pb.queue.length) {
+      qEl.innerHTML += `<div class="muted" style="font-size:11px;padding:6px 8px;text-align:center">已仅加载当前附近 ${pb.queue.length} / ${totalQ} 项</div>`;
+    }
   } else {
     const quickItems = (s.library || []).filter((i) => !i.isWebPage).slice(0, 6);
     $('#npQueueTitle').textContent = '快速开播';
@@ -843,17 +858,24 @@ function renderLibrary() {
       if (it.isWebPage) badges += `<span class="badge badge-warn">网页</span>`;
       if (isCurrent) badges += `<span class="badge badge-accent">播放中</span>`;
 
+      const epCount = Math.max(Number(it.episodeCount || 0), Array.isArray(it.episodes) ? it.episodes.length : 0);
+      const cachedEps = ui.episodesCache.get(it.id);
+      const displayEps = cachedEps?.length ? cachedEps : (Array.isArray(it.episodes) ? it.episodes : []);
+      const MAX_DRAWER_EPS = 120;
       const drawerHtml =
-        isExpanded && it.episodes?.length
-          ? `<div class="episode-drawer">${it.episodes
-              .map(
-                (ep) => `
+        isExpanded && epCount > 1
+          ? displayEps.length
+            ? `<div class="episode-drawer">${displayEps
+                .slice(0, MAX_DRAWER_EPS)
+                .map(
+                  (ep) => `
               <div class="ep-row">
                 <span class="ep-title">${esc(ep.title)}</span>
                 <button class="btn btn-sm btn-ghost" data-action="play-ep" data-id="${esc(it.id)}" data-ep="${esc(ep.id)}" type="button">播放</button>
               </div>`
-              )
-              .join('')}</div>`
+                )
+                .join('')}${displayEps.length > MAX_DRAWER_EPS ? `<div class="muted" style="font-size:11px;padding:6px 8px;text-align:center">仅展示前 ${MAX_DRAWER_EPS} / 共 ${displayEps.length} 集（点「播放」可按序连播全部）</div>` : ''}</div>`
+            : `<div class="episode-drawer"><div class="muted" style="font-size:12px;padding:8px">正在加载选集…</div></div>`
           : '';
 
       return `
@@ -878,7 +900,7 @@ function renderLibrary() {
                 ? `<button class="btn btn-sm btn-secondary btn-play" data-action="copy" data-url="${esc(it.sourceUrl)}" type="button">复制链接</button>`
                 : `<button class="btn btn-sm btn-primary btn-play" data-action="play" data-id="${esc(it.id)}" type="button">播放</button>`
             }
-            ${it.episodes?.length > 1 ? `<button class="btn btn-sm btn-ghost" data-action="expand" data-id="${esc(it.id)}" type="button">${isExpanded ? '收起' : '选集'}</button>` : ''}
+            ${epCount > 1 ? `<button class="btn btn-sm btn-ghost" data-action="expand" data-id="${esc(it.id)}" type="button">${isExpanded ? '收起' : `选集 (${epCount})`}</button>` : ''}
             <button class="icon-btn fav ${it.favorite ? 'active' : ''}" data-action="fav" data-id="${esc(it.id)}" title="收藏" type="button">
               <svg viewBox="0 0 24 24" fill="${it.favorite ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.9"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
             </button>
@@ -1460,8 +1482,24 @@ function bindEvents() {
       } else if (action === 'fav') {
         await api(`/api/library/${encodeURIComponent(id)}/favorite`, { method: 'POST' });
       } else if (action === 'expand') {
-        ui.expanded.has(id) ? ui.expanded.delete(id) : ui.expanded.add(id);
-        renderLibrary();
+        if (ui.expanded.has(id)) {
+          ui.expanded.delete(id);
+          renderLibrary();
+        } else {
+          ui.expanded.add(id);
+          renderLibrary();
+          const item = (ui.state?.library || []).find((x) => x.id === id);
+          if (item && (!item.episodes || item.episodes.length === 0) && !ui.episodesCache.has(id)) {
+            api(`/api/library/${encodeURIComponent(id)}`)
+              .then((r) => {
+                if (Array.isArray(r?.item?.episodes)) {
+                  ui.episodesCache.set(id, r.item.episodes);
+                  renderLibrary();
+                }
+              })
+              .catch(() => {});
+          }
+        }
       } else if (action === 'copy') {
         await copyText(btn.dataset.url || '');
       } else if (action === 'del') {

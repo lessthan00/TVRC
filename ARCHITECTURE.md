@@ -28,7 +28,7 @@
 │   │   ├── engine.mjs                 # 播放状态机、ADB 串行队列锁、shQuote、screencap 前缀剥离、offline 自动重连、节目单调度、监控抢播、重启续播、SSE
 │   │   └── tv_probe.mjs               # ps/pidof 存活防御、dumpsys media_session（含标题/进度）、前台应用、stripPngPrefix、多通道 /24 扫描、-print0 U 盘扫描与 tv-local:// 校验
 │   ├── public/                        # 【唯一前端源码】Web 与 Android 共用，禁止往 TVRC-andrive/app/src/ 复制
-│   │   ├── index.html                 # 单页壳（styles.css?v=20261222o, app.js?v=20261222q）
+│   │   ├── index.html                 # 单页壳（styles.css?v=20261222o, app.js?v=20261222r）
 │   │   ├── styles.css                 # 深色极简主题样式（强调色 #FB7299）
 │   │   ├── app.js                     # 纯原生 ES Module，SSE 驱动无整页闪烁
 │   │   ├── manifest.json              # PWA 安装清单
@@ -118,7 +118,7 @@ flowchart LR
 | `GET /api/events` | SSE 实时状态推送（`event: state`） |
 | `POST /api/import` | 批量导入：B 站直播/BV/多 P/合集/系列/收藏夹/UP 主全量投稿（首选 `medialist type=1` 游标分页，规避 `HTTP 412`）/`b23.tv` 短链、YouTube 频道/列表/单视频（需 `yt-dlp`）、直链/网页链接 |
 | `POST /api/library/import-local` | 导入 `tv-local://<host>:<port><path>` 地址强绑定本地视频 |
-| `POST /api/library/:id/favorite` / `DELETE /api/library/:id` | 收藏切换 / 删除并清理节目单引用（不存在返回 `404`） |
+| `GET /api/library/:id` / `POST /api/library/:id/favorite` / `DELETE /api/library/:id` | 按需拉取完整条目（含数千条 `episodes` 明细）/ 收藏切换 / 删除并清理节目单引用（不存在返回 `404`） |
 | `POST /api/playback/{start,stop,next,prev,retry,random-favorite,jump}` | 播放状态机（直播 FLV 预检、先停旧再起新、`startFromZero`、队列跳转） |
 | `PUT /api/playback/repeat` / `DELETE /api/playback/resume?key=...` | 队列循环 / 清除断点续播进度 |
 | `POST /api/schedules` / `PUT\|DELETE /api/schedules/:id` / `POST .../{toggle,run}` | 节目单 CRUD（`days: []` 为仅一次，触发后自动关闭；支持 `wake`） |
@@ -141,7 +141,7 @@ flowchart LR
 
 ## 5. 接手 AI 必须遵守的 UX 铁律
 
-1. **单一前端源码**：UI 只改 `TVRC-web/public/`，严禁往 `TVRC-andrive/app/src/` 复制第二份 HTML/CSS/JS。每次改 `app.js` 或 `styles.css` 必须同步递增 `index.html` 中的 `?v=...` 版本号（当前 `styles.css?v=20261222o`、`app.js?v=20261222q`）。
+1. **单一前端源码**：UI 只改 `TVRC-web/public/`，严禁往 `TVRC-andrive/app/src/` 复制第二份 HTML/CSS/JS。每次改 `app.js` 或 `styles.css` 必须同步递增 `index.html` 中的 `?v=...` 版本号（当前 `styles.css?v=20261222o`、`app.js?v=20261222r`）。
 2. **「功能完整，但简洁」**：保留全部实机功能（探测、看门狗、截图、扫描电视、U 盘视频、监控三开关、节目单排序、连播收藏、空闲停止），但不要把低频参数/长文案堆在主界面。
 3. **状态与设置位置已定案**：
    - 桌面端左侧栏导航为 `正在播放 / 内容库 / 节目单 / 监控`，状态小字放品牌名正下方，`设置` 放左下角（带连接圆点）；
