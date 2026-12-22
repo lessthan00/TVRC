@@ -33,6 +33,7 @@ import {
   stripPngPrefix,
 } from './tv_probe.mjs';
 import { DouyinClient, parseDouyinUrl } from './douyin.mjs';
+import { getDouyinCookieFilePath } from './douyin_cookie.mjs';
 import { YoutubeClient, parseYoutubeUrl } from './youtube.mjs';
 
 function shQuote(str) {
@@ -83,11 +84,11 @@ async function resolveAdbBinary() {
 }
 
 export class TvrcEngine {
-  constructor(store, bili = new BiliClient(), youtube = new YoutubeClient(), douyin = new DouyinClient()) {
+  constructor(store, bili = new BiliClient(), youtube = new YoutubeClient(), douyin = null) {
     this.store = store;
     this.bili = bili;
     this.youtube = youtube;
-    this.douyin = douyin;
+    this.douyin = douyin || new DouyinClient(getDouyinCookieFilePath(store.dataDir));
     this.sseClients = new Set();
     this.roomLiveCache = {};
     this.lastSelfTest = [];

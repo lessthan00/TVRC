@@ -9,6 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HELPER_SCRIPT = path.join(__dirname, '..', 'scripts', 'douyin_helper.py');
 const PYTHON_CANDIDATES = [
   process.env.TVRC_PYTHON_PATH,
+  path.join(__dirname, '..', '.venv', 'bin', 'python'),
   '/home/wsy/douyin-lead-platform/.venv/bin/python',
   'python3',
 ].filter(Boolean);
@@ -82,9 +83,15 @@ export function parseDouyinUrl(raw = '') {
 }
 
 export class DouyinClient {
-  constructor() {
+  constructor(cookieFilePath = '') {
     this._python = null;
+    this._cookieFilePath = cookieFilePath || '';
     this._streamCache = new Map(); // awemeId -> { url, item, at }
+  }
+
+  setCookieFile(filePath = '') {
+    this._cookieFilePath = filePath || '';
+    this._streamCache.clear();
   }
 
   _resolvePython() {
@@ -102,8 +109,9 @@ export class DouyinClient {
     if (!py) throw new Error('未找到可用的 Playwright Python 环境');
     if (!fs.existsSync(HELPER_SCRIPT)) throw new Error('缺少 scripts/douyin_helper.py');
     let stdout = '';
+    const fullArgs = this._cookieFilePath ? [...args, '--cookie-file', this._cookieFilePath] : args;
     try {
-      const res = await execFileAsync(py, [HELPER_SCRIPT, ...args], {
+      const res = await execFileAsync(py, [HELPER_SCRIPT, ...fullArgs], {
         timeout: timeoutMs,
         maxBuffer: 24 * 1024 * 1024,
       });

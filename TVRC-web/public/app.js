@@ -155,9 +155,37 @@ function hideAuthGate() {
   $('#authPinInput').value = '';
 }
 
+function renderDouyinCookieStatus(meta) {
+  const badge = $('#dyCookieBadge');
+  const msg = $('#dyCookieMsg');
+  const clearBtn = $('#btnClearDyCookie');
+  if (!badge || !msg) return;
+  if (meta?.configured) {
+    badge.textContent = meta.hasSessionKey ? `已配置 · ${meta.cookieCount} 项` : `游客态 · ${meta.cookieCount} 项`;
+    badge.className = `badge ${meta.hasSessionKey ? 'badge-ok' : 'badge-warn'}`;
+    msg.textContent = meta.message || `已解析 ${meta.cookieCount} 项`;
+    clearBtn?.classList.remove('hidden');
+  } else {
+    badge.textContent = '未配置';
+    badge.className = 'badge badge-subtle';
+    msg.textContent = meta?.message || '上传 cookie.txt 后可导入抖音主页/视频（支持 Netscape / JSON / cURL / Cookie 头）';
+    clearBtn?.classList.add('hidden');
+  }
+}
+
+async function refreshDouyinCookieStatus() {
+  try {
+    const r = await api('/api/douyin/cookie/status');
+    renderDouyinCookieStatus(r);
+  } catch {
+    // ignore when locked or unavailable
+  }
+}
+
 function openDeviceModal() {
   if (ui.state && !ui.configDirty) syncConfigForm();
   renderCurrentTvBanner();
+  refreshDouyinCookieStatus();
   $('#deviceModal').classList.remove('hidden');
   // Automatically scan LAN whenever Settings opens (zero need to know IP or port 5555!)
   if (!ui.tvScanRunning && (!ui.state?.adb?.authorized || !ui.lastTvScan)) {
@@ -1658,6 +1686,53 @@ function bindEvents() {
       const r = await api('/api/auth/set-pin', { method: 'POST', body: JSON.stringify({ pin: $('#pinInput').value.trim() }) });
       $('#pinInput').value = '';
       toast(r.enabled ? '已开启口令' : '已关闭口令', 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
+
+  const submitDyCookie = async (content, filename = '') => {
+    const r = await api('/api/douyin/cookie', {
+      method: 'POST',
+      body: JSON.stringify({ content, filename }),
+    });
+    renderDouyinCookieStatus(r);
+    toast(r.message || '抖音 Cookie 已解析并保存', r.hasSessionKey ? 'ok' : 'warn');
+  };
+
+  $('#btnUploadDyCookie')?.addEventListener('click', () => {
+    $('#dyCookieFile')?.click();
+  });
+
+  $('#dyCookieFile')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      await submitDyCookie(text, file.name);
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      e.target.value = '';
+    }
+  });
+
+  $('#btnSaveDyCookie')?.addEventListener('click', async () => {
+    const raw = $('#dyCookieText')?.value.trim() || '';
+    if (!raw) return toast('请先粘贴 Cookie 内容或上传 cookie.txt', 'err');
+    try {
+      await submitDyCookie(raw, 'pasted');
+      $('#dyCookieText').value = '';
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
+
+  $('#btnClearDyCookie')?.addEventListener('click', async () => {
+    try {
+      const r = await api('/api/douyin/cookie', { method: 'DELETE' });
+      renderDouyinCookieStatus(r);
+      toast('已清除抖音 Cookie', 'ok');
     } catch (err) {
       toast(err.message, 'err');
     }

@@ -21,25 +21,27 @@
 │   ├── lib/
 │   │   ├── bili.mjs                   # B 站解析/API（直播、FLV 预检、buvid3/4、BV/多 P、合集/系列/收藏夹、medialist type=1 UP 主全量游标分页、短链、主播名缓存）
 │   │   ├── youtube.mjs                # 可选 yt-dlp 集成（YouTube 频道/列表/单视频导入 + 零 ffmpeg 720p HLS 双轨中继，*.googlevideo.com 严格白名单防 SSRF）
-│   │   ├── douyin.mjs                 # 合规抖音集成（仅读取用户已登录 Cookie，Playwright 解析主页/单视频 + :8100/dy/video 206 Range 中继，遇验证码立即中止）
+│   │   ├── douyin.mjs                 # 完全解耦的抖音集成（Playwright 解析主页/单视频 + :8100/dy/video 206 Range 中继，遇验证码立即中止）
+│   │   ├── douyin_cookie.mjs          # 纯 Node 多格式 Cookie 解析与校验引擎（Netscape cookies.txt / JSON / storage_state / cURL / HTTP 头），0600 原子存储 data/douyin_cookie.json
 │   │   ├── playback_guard.mjs         # 请求票据闸门 (PlaybackRequestGate)、单流直播恢复 (LivePlaybackTracker)、点播断流恢复 (VideoRelayRecovery)
 │   │   ├── store.mjs                  # 原子 JSON 持久化 (data/state.json)、配置校验、旧版 config.json 迁移、错误码表、脱敏诊断导出
 │   │   ├── engine.mjs                 # 播放状态机、ADB 串行队列锁、shQuote、screencap 前缀剥离、offline 自动重连、节目单调度、监控抢播、重启续播、SSE
 │   │   └── tv_probe.mjs               # ps/pidof 存活防御、dumpsys media_session（含标题/进度）、前台应用、stripPngPrefix、多通道 /24 扫描、-print0 U 盘扫描与 tv-local:// 校验
 │   ├── public/                        # 【唯一前端源码】Web 与 Android 共用，禁止往 TVRC-andrive/app/src/ 复制
-│   │   ├── index.html                 # 单页壳（styles.css?v=20261222o, app.js?v=20261222p）
+│   │   ├── index.html                 # 单页壳（styles.css?v=20261222o, app.js?v=20261222q）
 │   │   ├── styles.css                 # 深色极简主题样式（强调色 #FB7299）
 │   │   ├── app.js                     # 纯原生 ES Module，SSE 驱动无整页闪烁
 │   │   ├── manifest.json              # PWA 安装清单
 │   │   ├── sw.js                      # PWA Service Worker（严禁缓存 /api/* 与 SSE）
 │   │   └── icon.svg                   # 应用图标
 │   ├── scripts/
-│   │   └── douyin_helper.py           # 抖音 Cookie 解析与主页/单视频抓取辅助（只读复用本地 douyin-lead-platform 登录态或环境变量/文件，严禁打印 Cookie、严禁绕过验证码）
-│   ├── test/                          # 隔离自动化测试套件（33/33 + Playwright E2E，不污染 data/state.json）
+│   │   └── douyin_helper.py           # 独立抖音主页/单视频抓取辅助（零外部项目/DB 依赖，只读 TVRC-web/data/douyin_cookie.json 或环境变量，严禁打印 Cookie、严禁绕过验证码）
+│   ├── test/                          # 隔离自动化测试套件（35/35 + Playwright E2E，不污染 data/state.json）
 │   │   ├── fixtures/mock_fetch_loader.mjs
 │   │   ├── bili.test.mjs
 │   │   ├── youtube.test.mjs
 │   │   ├── douyin.test.mjs
+│   │   ├── douyin_cookie.test.mjs
 │   │   ├── store.test.mjs
 │   │   ├── playback_guard.test.mjs
 │   │   ├── tv_probe.test.mjs
@@ -132,13 +134,14 @@ flowchart LR
 | `POST /api/selftest` / `POST /api/tvs/check` | 系统自检 / 多台电视批量 TCP 检测 |
 | `GET /api/diagnostics/export` / `POST /api/diagnostics/clear` | 脱敏诊断包导出 `.txt` / 清空 |
 | `GET /api/auth/status` / `POST /api/auth/{login,logout,set-pin}` | 可选访问口令锁（当前默认未开启） |
+| `GET /api/douyin/cookie/status` / `POST\|DELETE /api/douyin/cookie` | 上传/粘贴解析 `cookie.txt`（支持 Netscape/JSON/`storage_state`/cURL/HTTP 头，`0600` 存 `data/douyin_cookie.json`），状态接口严格脱敏不回显值 |
 | `GET /api/proxy/cover?url=...` | 封面防盗链代理（严格白名单：`*.hdslb.com` / `*.bilivideo.com` / `*.ytimg.com` / `*.douyinpic.com` / `*.byteimg.com`；按域名匹配 Referer） |
 
 ---
 
 ## 5. 接手 AI 必须遵守的 UX 铁律
 
-1. **单一前端源码**：UI 只改 `TVRC-web/public/`，严禁往 `TVRC-andrive/app/src/` 复制第二份 HTML/CSS/JS。每次改 `app.js` 或 `styles.css` 必须同步递增 `index.html` 中的 `?v=...` 版本号（当前 `styles.css?v=20261222o`、`app.js?v=20261222p`）。
+1. **单一前端源码**：UI 只改 `TVRC-web/public/`，严禁往 `TVRC-andrive/app/src/` 复制第二份 HTML/CSS/JS。每次改 `app.js` 或 `styles.css` 必须同步递增 `index.html` 中的 `?v=...` 版本号（当前 `styles.css?v=20261222o`、`app.js?v=20261222q`）。
 2. **「功能完整，但简洁」**：保留全部实机功能（探测、看门狗、截图、扫描电视、U 盘视频、监控三开关、节目单排序、连播收藏、空闲停止），但不要把低频参数/长文案堆在主界面。
 3. **状态与设置位置已定案**：
    - 桌面端左侧栏导航为 `正在播放 / 内容库 / 节目单 / 监控`，状态小字放品牌名正下方，`设置` 放左下角（带连接圆点）；
@@ -170,7 +173,7 @@ flowchart LR
 9. **平台支持边界**：
    - **B 站 / 直链 / `tv-local://`**：Web 与 Android 双端支持；
    - **YouTube**：仅 `TVRC-web` 服务端支持（依赖本机 `~/.local/bin/yt-dlp`，手机独立 App 无法自带 `yt-dlp`）；
-   - **抖音主页/单视频**：仅 `TVRC-web` 服务端支持（调用 `scripts/douyin_helper.py`），按优先级只读读取用户已登录的合法 Cookie：`TVRC_DOUYIN_COOKIE` → `TVRC_DOUYIN_COOKIE_FILE` / `TVRC-web/data/douyin_cookie.txt` → 只读查询本机 `/home/wsy/douyin-lead-platform/data/platform.db`（`mode=ro`，绝不修改该目录、绝不打印/提交 Cookie 值）。遇验证码/扫码门禁立即中止提示用户，严禁绕过。`/dy/video` 严格校验 `*.douyinvod.com`/`*.zjcdn.com` 等 CDN 白名单并支持 `206 Range` 与签名过期自动刷新一次。
+   - **抖音主页/单视频**：完全解耦独立，仅 `TVRC-web` 服务端支持（在「设置 → 高级与调试 → 抖音 Cookie」上传 `cookie.txt` 或粘贴，支持 Netscape / JSON / `storage_state` / cURL / HTTP 头，以 `0600` 权限存 `TVRC-web/data/douyin_cookie.json`；`scripts/douyin_helper.py` 仅读 `TVRC_DOUYIN_COOKIE_FILE` / `data/douyin_cookie.json` / `TVRC_DOUYIN_COOKIE`，**不依赖任何外部项目代码或数据库**）。遇验证码/扫码门禁立即中止提示用户，严禁绕过。`/dy/video` 严格校验 `*.douyinvod.com`/`*.zjcdn.com` 等 CDN 白名单并支持 `206 Range` 与签名过期自动刷新一次。
 
 ---
 
@@ -182,7 +185,7 @@ flowchart LR
 # 1. JS/MJS 语法检查
 for f in /home/wsy/TVRC/TVRC-web/*.mjs /home/wsy/TVRC/TVRC-web/lib/*.mjs /home/wsy/TVRC/TVRC-web/public/*.js; do node --check "$f" || exit 1; done
 
-# 2. TVRC-web 单元测试 + HTTP/中继集成测试（33/33）
+# 2. TVRC-web 单元测试 + HTTP/中继集成测试（35/35）
 cd /home/wsy/TVRC/TVRC-web && /home/wsy/.local/bin/node --test test/*.test.mjs
 
 # 3. Playwright 前后端 E2E（桌面 1280×800 + 手机 390×844）
@@ -203,7 +206,7 @@ cd /home/wsy/TVRC/TVRC-andrive && JAVA_HOME=/home/wsy/.local/jdk-17 bash ./gradl
 ## 8. 当前验证状态与剩余待办
 
 - **已验证通过**：
-  - `TVRC-web` 单测/集成 **33/33**、Playwright E2E（桌面+手机）全绿、公网 `https://tvrc.cdcy6.cn` 正常；
+  - `TVRC-web` 单测/集成 **35/35**、Playwright E2E（桌面+手机）全绿、公网 `https://tvrc.cdcy6.cn` 正常；
   - `TVRC-andrive` `:core:test` **231/231**、`:app:testDebugUnitTest` **69/69**、`assembleDebug` 成功（`app-debug.apk`，`1.4 MB`，已同步最新 `TVRC-web/public/`）；
   - 小米电视 `MiTV4C`（`192.168.10.139:5555`，Android `6.0.1` / API `23`，`is.xyz.mpv 2025-08-25-release`）全链路真机验收通过（详见 [FIELD_TEST_REPORT.md](file:///home/wsy/TVRC/FIELD_TEST_REPORT.md)）：直播切换/抢播/失败保留/`allowOverride`/`autoWake`、强杀自动恢复、点播 `206`、断点续播 `--ei position`、多 P 队列、3×3 全部 9 个遥控键、节目单到点触发与自动关闭、重启续播/停播不续播、B 站 UP 主 `23191782` 全量 `1694/1694` 导入（`3.45s`）、YouTube `kPK1TVtO-Pk` 720p 双轨音画实播与 `@wujixuanshi` 频道 `2200` 条导入、抖音主页 `未明子` 导入（自动过滤图文笔记）与 `7720209718219771179` 1080p 原画实播（`206 Range`）。
 - **待硬件/用户确认的边界**：

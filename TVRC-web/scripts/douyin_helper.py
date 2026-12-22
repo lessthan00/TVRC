@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Compliant Douyin profile & video resolver for TVRC-web.
+"""Standalone, compliant Douyin profile & video resolver for TVRC-web.
 
-- Reads the user's OWN pre-authenticated cookie from:
-  1. Env var TVRC_DOUYIN_COOKIE
-  2. File path in TVRC_DOUYIN_COOKIE_FILE (or TVRC-web/data/douyin_cookie.txt)
-  3. Read-only lookup of settings.douyin_cookie in /home/wsy/douyin-lead-platform/data/platform.db
+Completely decoupled from any external project or database:
+- Reads the user's OWN pre-authenticated Playwright cookies ONLY from:
+  1. File path passed via --cookie-file or TVRC_DOUYIN_COOKIE_FILE
+  2. TVRC-web/data/douyin_cookie.json (created via POST /api/douyin/cookie, chmod 0600)
+  3. Optional env var TVRC_DOUYIN_COOKIE
 - NEVER logs/prints any cookie value, NEVER automates login, NEVER solves CAPTCHAs or bypasses verification.
 - Emits a single JSON object to stdout.
 """
@@ -15,55 +16,71 @@ import argparse
 import json
 import os
 import re
-import sqlite3
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-LEAD_BACKEND = Path("/home/wsy/douyin-lead-platform/backend")
-LEAD_DB = Path("/home/wsy/douyin-lead-platform/data/platform.db")
-DEFAULT_COOKIE_FILE = Path(__file__).resolve().parents[1] / "data" / "douyin_cookie.txt"
+DEFAULT_COOKIE_JSON = Path(__file__).resolve().parents[1] / "data" / "douyin_cookie.json"
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-
-def _import_lead_helpers():
-    if LEAD_BACKEND.is_dir() and str(LEAD_BACKEND) not in sys.path:
-        sys.path.insert(0, str(LEAD_BACKEND))
-    try:
-        from app.collectors.playwright_collector import (
-            detect_auth_gate_in_json,
-            detect_auth_gate_in_url,
-            parse_cookie_string,
-            validate_cookie_format,
-        )
-        return parse_cookie_string, validate_cookie_format, detect_auth_gate_in_json, detect_auth_gate_in_url
-    except Exception:
-        return None, None, None, None
+_AUTH_GATE_URL_RE = re.compile(r"(verify|captcha|passport/web/login|challenge)", re.IGNORECASE)
+_AUTH_CODES = {8, 2154, 10000, 10001}
 
 
-def _basic_parse_cookies(raw: str) -> List[Dict[str, Any]]:
-    text = (raw or "").strip()
+def _detect_auth_gate_url(url: str) -> Optional[str]:
+    u = str(url or "")
+    if _AUTH_GATE_URL_RE.search(u):
+        return f"URL 包含验证跳转 ({u[:80]})"
+    return None
+
+
+def _detect_auth_gate_json(payload: Any) -> Optional[str]:
+    if not isinstance(payload, dict):
+        return None
+    sc = payload.get("status_code")
+    if isinstance(sc, int) and sc in _AUTH_CODES:
+        return f"status_code={sc} ({payload.get('status_msg') or '需要登录或安全验证'})"
+    if payload.get("verify_check") or payload.get("captcha"):
+        return "接口返回 verify_check/captcha 拦截"
+    msg = str(payload.get("status_msg") or "")
+    if any(k in msg for k in ("验证", "登录", "风控", "captcha", "verify")):
+        return msg[:80]
+    return None
+
+
+def _parse_cookie_text(raw: str) -> List[Dict[str, Any]]:
+    text = (raw or "").lstrip("\ufeff").strip()
     if not text:
         return []
-    if text.startswith("[") or text.startswith("{"):
+    if text.startswith("{") or text.startswith("["):
         try:
             loaded = json.loads(text)
             items = loaded.get("cookies", []) if isinstance(loaded, dict) else loaded
             if isinstance(items, list):
                 out = []
                 for e in items:
-                    if isinstance(e, dict) and e.get("name"):
-                        out.append({
-                            "name": str(e["name"]).strip(),
-                            "value": str(e.get("value") or ""),
-                            "domain": str(e.get("domain") or ".douyin.com"),
-                            "path": str(e.get("path") or "/"),
-                            "secure": bool(e.get("secure", True)),
-                            "httpOnly": bool(e.get("httpOnly", False)),
-                        })
+                    if not isinstance(e, dict) or not e.get("name"):
+                        continue
+                    c: Dict[str, Any] = {
+                        "name": str(e["name"]).strip(),
+                        "value": str(e.get("value") or ""),
+                        "path": str(e.get("path") or "/").strip() or "/",
+                        "secure": bool(e.get("secure", True)),
+                        "httpOnly": bool(e.get("httpOnly", False)),
+                        "sameSite": e.get("sameSite") if e.get("sameSite") in ("Strict", "Lax", "None") else "Lax",
+                    }
+                    if c["name"].startswith("__Host-"):
+                        c["url"] = "https://www.douyin.com/"
+                        c["secure"] = True
+                    else:
+                        c["domain"] = str(e.get("domain") or ".douyin.com").strip() or ".douyin.com"
+                    exp = e.get("expires")
+                    if isinstance(exp, (int, float)) and exp > 0:
+                        c["expires"] = float(exp)
+                    out.append(c)
                 if out:
                     return out
         except Exception:
@@ -79,42 +96,40 @@ def _basic_parse_cookies(raw: str) -> List[Dict[str, Any]]:
         k, v = k.strip(), v.strip()
         if not k or not re.match(r"^[A-Za-z0-9_.-]+$", k):
             continue
-        by_name[k] = {"name": k, "value": v, "domain": ".douyin.com", "path": "/", "secure": True}
+        by_name[k] = {"name": k, "value": v, "domain": ".douyin.com", "path": "/", "secure": True, "sameSite": "Lax"}
     return list(by_name.values())
 
 
-def _load_cookie_raw() -> Optional[str]:
-    env_val = (os.environ.get("TVRC_DOUYIN_COOKIE") or "").strip()
-    if env_val:
-        return env_val
-    file_env = (os.environ.get("TVRC_DOUYIN_COOKIE_FILE") or "").strip()
-    candidates = [Path(file_env)] if file_env else []
-    candidates.append(DEFAULT_COOKIE_FILE)
+def _load_cookies(cookie_file_arg: str = "") -> List[Dict[str, Any]]:
+    candidates: List[Path] = []
+    if cookie_file_arg:
+        candidates.append(Path(cookie_file_arg))
+    env_file = (os.environ.get("TVRC_DOUYIN_COOKIE_FILE") or "").strip()
+    if env_file:
+        candidates.append(Path(env_file))
+    candidates.append(DEFAULT_COOKIE_JSON)
+
     for fp in candidates:
         if fp.is_file():
             try:
                 content = fp.read_text(encoding="utf-8", errors="ignore").strip()
-                if content:
-                    return content
+                cookies = _parse_cookie_text(content)
+                if cookies:
+                    return cookies
             except Exception:
-                pass
-    if LEAD_DB.is_file():
-        try:
-            conn = sqlite3.connect(f"file:{LEAD_DB}?mode=ro", uri=True)
-            row = conn.execute("SELECT value FROM settings WHERE key='douyin_cookie'").fetchone()
-            conn.close()
-            if row and row[0] and str(row[0]).strip():
-                return str(row[0]).strip()
-        except Exception:
-            pass
-    return None
+                continue
+
+    env_raw = (os.environ.get("TVRC_DOUYIN_COOKIE") or "").strip()
+    if env_raw:
+        return _parse_cookie_text(env_raw)
+    return []
 
 
 def _extract_video_item(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
     aweme_id = str(raw.get("aweme_id") or "").strip()
-    if not re.match(r"^\d{6,25}$", aweme_id):
+    if not re.match(r"^\d{10,25}$", aweme_id):
         return None
     video = raw.get("video") or {}
     if not isinstance(video, dict):
@@ -122,8 +137,7 @@ def _extract_video_item(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     duration_ms = int(video.get("duration") or 0)
     play_addr = video.get("play_addr") or {}
     url_list = [u for u in (play_addr.get("url_list") or []) if isinstance(u, str) and u.startswith("http")]
-    # Skip image-only notes (no duration or only static audio/music host)
-    video_urls = [u for u in url_list if "douyinvod.com" in u or "zjcdn.com" in u or "bytecdn" in u or "amemv.com" in u]
+    video_urls = [u for u in url_list if any(h in u for h in ("douyinvod.com", "zjcdn.com", "bytecdn", "amemv.com"))]
     if duration_ms <= 0 or not video_urls:
         return None
     cover_list = (video.get("cover") or {}).get("url_list") or (video.get("origin_cover") or {}).get("url_list") or []
@@ -151,15 +165,10 @@ def _emit(payload: Dict[str, Any], code: int = 0) -> None:
     sys.exit(code)
 
 
-def _run_profile(url: str, max_items: int) -> None:
-    raw_cookie = _load_cookie_raw()
-    if not raw_cookie:
-        _emit({"ok": False, "error": "未找到可用的抖音登录 Cookie（请在本地 douyin-lead-platform 登录或配置 TVRC_DOUYIN_COOKIE_FILE）"}, 2)
-
-    parse_fn, _, gate_json_fn, gate_url_fn = _import_lead_helpers()
-    cookies = parse_fn(raw_cookie) if parse_fn else _basic_parse_cookies(raw_cookie)
+def _run_profile(url: str, max_items: int, cookie_file: str) -> None:
+    cookies = _load_cookies(cookie_file)
     if not cookies:
-        _emit({"ok": False, "error": "抖音 Cookie 格式无法解析"}, 2)
+        _emit({"ok": False, "error": "尚未上传抖音 Cookie，请在「设置 → 高级与调试 → 抖音 Cookie」上传 cookie.txt"}, 2)
 
     from playwright.sync_api import sync_playwright
 
@@ -190,11 +199,10 @@ def _run_profile(url: str, max_items: int) -> None:
                 if not body:
                     return
                 d = json.loads(body)
-                if gate_json_fn:
-                    g = gate_json_fn(d)
-                    if g:
-                        auth_error = f"抖音返回验证拦截：{g}"
-                        return
+                g = _detect_auth_gate_json(d)
+                if g:
+                    auth_error = f"抖音返回验证拦截：{g}"
+                    return
                 al = d.get("aweme_list") or []
                 has_more_latest = bool(d.get("has_more", 0))
                 for raw in al:
@@ -212,15 +220,12 @@ def _run_profile(url: str, max_items: int) -> None:
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=25000)
             page.wait_for_timeout(4500)
-            if gate_url_fn:
-                ug = gate_url_fn(page.url)
-                if ug:
-                    auth_error = f"抖音跳转到验证页面：{ug}"
+            ug = _detect_auth_gate_url(page.url)
+            if ug:
+                auth_error = f"抖音跳转到验证页面：{ug}"
             idle = 0
             for _ in range(40):
-                if auth_error or len(seen) >= max_items:
-                    break
-                if not has_more_latest:
+                if auth_error or len(seen) >= max_items or not has_more_latest:
                     break
                 before = len(seen)
                 try:
@@ -242,7 +247,7 @@ def _run_profile(url: str, max_items: int) -> None:
             browser.close()
 
     if auth_error:
-        _emit({"ok": False, "error": f"{auth_error}（请人工更新抖音 Cookie，不自动绕过验证）"}, 3)
+        _emit({"ok": False, "error": f"{auth_error}（请重新上传最新抖音 Cookie，不自动绕过验证）"}, 3)
     if post_responses == 0 or len(seen) == 0:
         _emit({"ok": False, "error": "未能从抖音主页获取到公开视频（可能 Cookie 已过期或触发登录验证）"}, 3)
 
@@ -250,15 +255,10 @@ def _run_profile(url: str, max_items: int) -> None:
     _emit({"ok": True, "title": author_name or "抖音博主", "items": items, "totalFetched": len(items), "hasMore": has_more_latest})
 
 
-def _run_video(url: str, aweme_id: str) -> None:
-    raw_cookie = _load_cookie_raw()
-    if not raw_cookie:
-        _emit({"ok": False, "error": "未找到可用的抖音登录 Cookie"}, 2)
-
-    parse_fn, _, gate_json_fn, gate_url_fn = _import_lead_helpers()
-    cookies = parse_fn(raw_cookie) if parse_fn else _basic_parse_cookies(raw_cookie)
+def _run_video(url: str, aweme_id: str, cookie_file: str) -> None:
+    cookies = _load_cookies(cookie_file)
     if not cookies:
-        _emit({"ok": False, "error": "抖音 Cookie 格式无法解析"}, 2)
+        _emit({"ok": False, "error": "尚未上传抖音 Cookie，请在「设置 → 高级与调试 → 抖音 Cookie」上传 cookie.txt"}, 2)
 
     from playwright.sync_api import sync_playwright
 
@@ -286,11 +286,10 @@ def _run_video(url: str, aweme_id: str) -> None:
                 if not body:
                     return
                 d = json.loads(body)
-                if gate_json_fn:
-                    g = gate_json_fn(d)
-                    if g:
-                        auth_error = f"抖音返回验证拦截：{g}"
-                        return
+                g = _detect_auth_gate_json(d)
+                if g:
+                    auth_error = f"抖音返回验证拦截：{g}"
+                    return
                 detail = d.get("aweme_detail")
                 if isinstance(detail, dict):
                     it = _extract_video_item(detail)
@@ -306,15 +305,14 @@ def _run_video(url: str, aweme_id: str) -> None:
                 if found or auth_error:
                     break
                 page.wait_for_timeout(500)
-            if gate_url_fn:
-                ug = gate_url_fn(page.url)
-                if ug:
-                    auth_error = f"抖音跳转到验证页面：{ug}"
+            ug = _detect_auth_gate_url(page.url)
+            if ug:
+                auth_error = f"抖音跳转到验证页面：{ug}"
         finally:
             browser.close()
 
     if auth_error:
-        _emit({"ok": False, "error": f"{auth_error}（请人工更新抖音 Cookie，不自动绕过验证）"}, 3)
+        _emit({"ok": False, "error": f"{auth_error}（请重新上传最新抖音 Cookie，不自动绕过验证）"}, 3)
     if not found:
         _emit({"ok": False, "error": "未能解析到该抖音视频播放直链（可能已删除、非视频作品或 Cookie 失效）"}, 3)
     _emit({"ok": True, "item": found})
@@ -326,15 +324,17 @@ def main() -> None:
     p_prof = sub.add_parser("profile")
     p_prof.add_argument("url")
     p_prof.add_argument("--max", type=int, default=200)
+    p_prof.add_argument("--cookie-file", default="")
     p_vid = sub.add_parser("video")
     p_vid.add_argument("target")
+    p_vid.add_argument("--cookie-file", default="")
     args = parser.parse_args()
 
     if args.cmd == "profile":
-        _run_profile(args.url, max(1, min(args.max, 500)))
+        _run_profile(args.url, max(1, min(args.max, 500)), args.cookie_file)
     elif args.cmd == "video":
-        m = re.search(r"(\d{6,25})", args.target)
-        _run_video(args.target, m.group(1) if m else "")
+        m = re.search(r"(\d{10,25})", args.target)
+        _run_video(args.target, m.group(1) if m else "", args.cookie_file)
 
 
 if __name__ == "__main__":

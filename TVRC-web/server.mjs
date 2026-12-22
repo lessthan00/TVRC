@@ -29,6 +29,12 @@ import {
   isValidAwemeId,
 } from './lib/douyin.mjs';
 import {
+  clearDouyinCookies,
+  parseDouyinCookieText,
+  readDouyinCookieStatus,
+  saveDouyinCookies,
+} from './lib/douyin_cookie.mjs';
+import {
   isAllowedYoutubeSegUrl,
   isValidYoutubeId,
   rewriteHlsPlaylist,
@@ -937,6 +943,31 @@ async function handleApi(req, res, urlObj) {
     store.addRecord('config', `已保存配置`);
     engine.broadcast();
     return sendJson(res, 200, { ok: true, config: nextCfg });
+  }
+
+  if (p === '/api/douyin/cookie/status' && m === 'GET') {
+    return sendJson(res, 200, { ok: true, ...readDouyinCookieStatus(DATA_DIR) });
+  }
+
+  if (p === '/api/douyin/cookie' && m === 'POST') {
+    const body = await readJsonBody(req, 3 * 1024 * 1024);
+    const parsed = parseDouyinCookieText(body.content || body.cookie || '');
+    if (!parsed.ok) {
+      return sendJson(res, 400, { ok: false, error: parsed.error, ...parsed.meta });
+    }
+    const meta = saveDouyinCookies(DATA_DIR, parsed);
+    engine.douyin.setCookieFile(path.join(DATA_DIR, 'douyin_cookie.json'));
+    store.addRecord('config', `已更新抖音 Cookie（${meta.cookieCount} 项，格式 ${meta.format}）`);
+    engine.broadcast();
+    return sendJson(res, 200, { ok: true, ...meta });
+  }
+
+  if (p === '/api/douyin/cookie' && m === 'DELETE') {
+    const meta = clearDouyinCookies(DATA_DIR);
+    engine.douyin.setCookieFile(path.join(DATA_DIR, 'douyin_cookie.json'));
+    store.addRecord('config', '已清除抖音 Cookie');
+    engine.broadcast();
+    return sendJson(res, 200, { ok: true, ...meta });
   }
 
   if (p === '/api/config/migrate-legacy' && m === 'POST') {

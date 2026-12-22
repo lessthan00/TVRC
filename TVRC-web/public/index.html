@@ -513,6 +513,25 @@
             <div class="divider"></div>
 
             <div class="adv-section">
+              <div class="adv-head">
+                <span>抖音 Cookie</span>
+                <span class="badge badge-subtle" id="dyCookieBadge">未配置</span>
+              </div>
+              <div class="conn-msg muted mt-10" id="dyCookieMsg" style="margin-top:6px;font-size:12px">上传 cookie.txt 后可导入抖音主页/视频（支持 Netscape / JSON / cURL / Cookie 头）</div>
+              <div class="inline-form mt-10" style="flex-wrap:wrap">
+                <input id="dyCookieFile" type="file" accept=".txt,.json,.cookies,text/plain,application/json" style="display:none" />
+                <button class="btn btn-sm btn-secondary" id="btnUploadDyCookie" type="button">上传 cookie.txt</button>
+                <button class="btn btn-sm btn-ghost hidden" id="btnClearDyCookie" type="button">清除</button>
+              </div>
+              <div class="inline-form mt-10">
+                <input id="dyCookieText" type="password" autocomplete="off" placeholder="或直接粘贴 Cookie / JSON / cURL" />
+                <button class="btn btn-sm btn-secondary" id="btnSaveDyCookie" type="button">解析并保存</button>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="adv-section">
               <div class="adv-head"><span>迁移旧版配置 (config.json)</span></div>
               <div class="inline-form mt-10">
                 <input id="legacyConfigInput" type="text" placeholder="粘贴二代 config.json 内容" />
@@ -694,6 +713,6 @@
   </div>
 
   <div id="toastStack" class="toast-stack" aria-live="polite"></div>
-  <script type="module" src="/app.js?v=20261222p"></script>
+  <script type="module" src="/app.js?v=20261222q"></script>
 </body>
 </html>
