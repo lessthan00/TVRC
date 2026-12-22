@@ -21,6 +21,7 @@
 │   ├── lib/
 │   │   ├── bili.mjs                   # B 站解析/API（直播、FLV 预检、buvid3/4、BV/多 P、合集/系列/收藏夹、medialist type=1 UP 主全量游标分页、短链、主播名缓存）
 │   │   ├── youtube.mjs                # 可选 yt-dlp 集成（YouTube 频道/列表/单视频导入 + 零 ffmpeg 720p HLS 双轨中继，*.googlevideo.com 严格白名单防 SSRF）
+│   │   ├── douyin.mjs                 # 合规抖音集成（仅读取用户已登录 Cookie，Playwright 解析主页/单视频 + :8100/dy/video 206 Range 中继，遇验证码立即中止）
 │   │   ├── playback_guard.mjs         # 请求票据闸门 (PlaybackRequestGate)、单流直播恢复 (LivePlaybackTracker)、点播断流恢复 (VideoRelayRecovery)
 │   │   ├── store.mjs                  # 原子 JSON 持久化 (data/state.json)、配置校验、旧版 config.json 迁移、错误码表、脱敏诊断导出
 │   │   ├── engine.mjs                 # 播放状态机、ADB 串行队列锁、shQuote、screencap 前缀剥离、offline 自动重连、节目单调度、监控抢播、重启续播、SSE
@@ -32,10 +33,13 @@
 │   │   ├── manifest.json              # PWA 安装清单
 │   │   ├── sw.js                      # PWA Service Worker（严禁缓存 /api/* 与 SSE）
 │   │   └── icon.svg                   # 应用图标
-│   ├── test/                          # 隔离自动化测试套件（31/31 + Playwright E2E，不污染 data/state.json）
+│   ├── scripts/
+│   │   └── douyin_helper.py           # 抖音 Cookie 解析与主页/单视频抓取辅助（只读复用本地 douyin-lead-platform 登录态或环境变量/文件，严禁打印 Cookie、严禁绕过验证码）
+│   ├── test/                          # 隔离自动化测试套件（33/33 + Playwright E2E，不污染 data/state.json）
 │   │   ├── fixtures/mock_fetch_loader.mjs
 │   │   ├── bili.test.mjs
 │   │   ├── youtube.test.mjs
+│   │   ├── douyin.test.mjs
 │   │   ├── store.test.mjs
 │   │   ├── playback_guard.test.mjs
 │   │   ├── tv_probe.test.mjs
@@ -76,7 +80,7 @@ flowchart LR
 
 ### 网络与物理隔离
 - **控制面**（`127.0.0.1:8108`）：仅通过本机 Caddy 暴露给 `https://tvrc.cdcy6.cn`（带 `flush_interval -1` 保 SSE 不缓冲）。
-- **局域网媒体面**（`0.0.0.0:<config.port>`，默认 `8100`）：**仅**暴露 `/status`、`/live`、`/live.flv`、`/video`、`/yt/*` 供电视 `mpv` 拉流，不暴露网页 UI 或 `/api/*`（已实测 `:8100/api/status` 返回 `404`）。
+- **局域网媒体面**（`0.0.0.0:<config.port>`，默认 `8100`）：**仅**暴露 `/status`、`/live`、`/live.flv`、`/video`、`/yt/*`、`/dy/video` 供电视 `mpv` 拉流，不暴露网页 UI 或 `/api/*`（已实测 `:8100/api/status` 返回 `404`）。
 - **流媒体策略**：
   - B 站直播中继**禁发 `Range`**；
   - B 站/直链点播中继透传 `Range`（支持 `206 Partial Content`）；
@@ -128,7 +132,7 @@ flowchart LR
 | `POST /api/selftest` / `POST /api/tvs/check` | 系统自检 / 多台电视批量 TCP 检测 |
 | `GET /api/diagnostics/export` / `POST /api/diagnostics/clear` | 脱敏诊断包导出 `.txt` / 清空 |
 | `GET /api/auth/status` / `POST /api/auth/{login,logout,set-pin}` | 可选访问口令锁（当前默认未开启） |
-| `GET /api/proxy/cover?url=...` | 封面防盗链代理（严格白名单：`*.hdslb.com` / `*.bilivideo.com` / `*.ytimg.com`；仅对 B 站图带 B 站 Referer） |
+| `GET /api/proxy/cover?url=...` | 封面防盗链代理（严格白名单：`*.hdslb.com` / `*.bilivideo.com` / `*.ytimg.com` / `*.douyinpic.com` / `*.byteimg.com`；按域名匹配 Referer） |
 
 ---
 
@@ -166,7 +170,7 @@ flowchart LR
 9. **平台支持边界**：
    - **B 站 / 直链 / `tv-local://`**：Web 与 Android 双端支持；
    - **YouTube**：仅 `TVRC-web` 服务端支持（依赖本机 `~/.local/bin/yt-dlp`，手机独立 App 无法自带 `yt-dlp`）；
-   - **抖音主页**：实测 `/aweme/v1/web/aweme/post/` 返回空响应并触发 `RMC NoCaptcha` + 「抖音 APP 扫码验证」，严禁绕过验证码或验证门禁；当前保留为 `web_page` 并清晰提示用户原因。
+   - **抖音主页/单视频**：仅 `TVRC-web` 服务端支持（调用 `scripts/douyin_helper.py`），按优先级只读读取用户已登录的合法 Cookie：`TVRC_DOUYIN_COOKIE` → `TVRC_DOUYIN_COOKIE_FILE` / `TVRC-web/data/douyin_cookie.txt` → 只读查询本机 `/home/wsy/douyin-lead-platform/data/platform.db`（`mode=ro`，绝不修改该目录、绝不打印/提交 Cookie 值）。遇验证码/扫码门禁立即中止提示用户，严禁绕过。`/dy/video` 严格校验 `*.douyinvod.com`/`*.zjcdn.com` 等 CDN 白名单并支持 `206 Range` 与签名过期自动刷新一次。
 
 ---
 
@@ -178,7 +182,7 @@ flowchart LR
 # 1. JS/MJS 语法检查
 for f in /home/wsy/TVRC/TVRC-web/*.mjs /home/wsy/TVRC/TVRC-web/lib/*.mjs /home/wsy/TVRC/TVRC-web/public/*.js; do node --check "$f" || exit 1; done
 
-# 2. TVRC-web 单元测试 + HTTP/中继集成测试（31/31）
+# 2. TVRC-web 单元测试 + HTTP/中继集成测试（33/33）
 cd /home/wsy/TVRC/TVRC-web && /home/wsy/.local/bin/node --test test/*.test.mjs
 
 # 3. Playwright 前后端 E2E（桌面 1280×800 + 手机 390×844）
@@ -199,9 +203,9 @@ cd /home/wsy/TVRC/TVRC-andrive && JAVA_HOME=/home/wsy/.local/jdk-17 bash ./gradl
 ## 8. 当前验证状态与剩余待办
 
 - **已验证通过**：
-  - `TVRC-web` 单测/集成 **31/31**、Playwright E2E（桌面+手机）全绿、公网 `https://tvrc.cdcy6.cn` 正常；
+  - `TVRC-web` 单测/集成 **33/33**、Playwright E2E（桌面+手机）全绿、公网 `https://tvrc.cdcy6.cn` 正常；
   - `TVRC-andrive` `:core:test` **231/231**、`:app:testDebugUnitTest` **69/69**、`assembleDebug` 成功（`app-debug.apk`，`1.4 MB`，已同步最新 `TVRC-web/public/`）；
-  - 小米电视 `MiTV4C`（`192.168.10.139:5555`，Android `6.0.1` / API `23`，`is.xyz.mpv 2025-08-25-release`）全链路真机验收通过（详见 [FIELD_TEST_REPORT.md](file:///home/wsy/TVRC/FIELD_TEST_REPORT.md)）：直播切换/抢播/失败保留/`allowOverride`/`autoWake`、强杀自动恢复、点播 `206`、断点续播 `--ei position`、多 P 队列、3×3 全部 9 个遥控键、节目单到点触发与自动关闭、重启续播/停播不续播、B 站 UP 主 `23191782` 全量 `1694/1694` 导入（`3.45s`）、YouTube `kPK1TVtO-Pk` 720p 双轨音画实播与 `@wujixuanshi` 频道 `2200` 条导入。
+  - 小米电视 `MiTV4C`（`192.168.10.139:5555`，Android `6.0.1` / API `23`，`is.xyz.mpv 2025-08-25-release`）全链路真机验收通过（详见 [FIELD_TEST_REPORT.md](file:///home/wsy/TVRC/FIELD_TEST_REPORT.md)）：直播切换/抢播/失败保留/`allowOverride`/`autoWake`、强杀自动恢复、点播 `206`、断点续播 `--ei position`、多 P 队列、3×3 全部 9 个遥控键、节目单到点触发与自动关闭、重启续播/停播不续播、B 站 UP 主 `23191782` 全量 `1694/1694` 导入（`3.45s`）、YouTube `kPK1TVtO-Pk` 720p 双轨音画实播与 `@wujixuanshi` 频道 `2200` 条导入、抖音主页 `未明子` 导入（自动过滤图文笔记）与 `7720209718219771179` 1080p 原画实播（`206 Range`）。
 - **待硬件/用户确认的边界**：
   - **外置 U 盘实插**：当前电视未插 U 盘（`/mnt/media_rw` 为 `Permission denied`），插入后可复测 `sm list-volumes public` 与 `tv-local://` 长时播放；
   - **安卓 App 真机安装验证**：`app-debug.apk` 安装到真实手机后可验证局域网直连电视与长期前台保活；

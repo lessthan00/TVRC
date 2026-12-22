@@ -95,7 +95,7 @@ export function expandPlayableItems(item) {
   if (Array.isArray(item.episodes) && item.episodes.length > 0) {
     return item.episodes.map((part, idx) => ({
       ...part,
-      id: `${item.id}::${part.ytId ? `yt:${part.ytId}` : `${part.bvid || part.id || idx}${part.cid ? `:${part.cid}` : ''}`}`,
+      id: `${item.id}::${part.ytId ? `yt:${part.ytId}` : part.dyId ? `dy:${part.dyId}` : `${part.bvid || part.id || idx}${part.cid ? `:${part.cid}` : ''}`}`,
       parentId: item.id,
       title: `${item.title} · ${part.title}`,
       cover: part.cover || item.cover || '',

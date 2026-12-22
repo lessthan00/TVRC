@@ -1,3 +1,4 @@
+import { parseDouyinUrl } from './douyin.mjs';
 import { parseYoutubeUrl } from './youtube.mjs';
 import crypto from 'node:crypto';
 import net from 'node:net';
@@ -183,6 +184,9 @@ export function parseSource(raw) {
   const yt = parseYoutubeUrl(text);
   if (yt) return yt;
 
+  const dy = parseDouyinUrl(text);
+  if (dy) return dy;
+
   const legacySite = detectLegacyWebSite(text);
   if (legacySite) return { type: 'web_page', site: legacySite, url: text };
 
@@ -330,7 +334,11 @@ export function isAllowedCoverHost(hostname) {
     h === 'bilivideo.com' ||
     h.endsWith('.bilivideo.com') ||
     h === 'ytimg.com' ||
-    h.endsWith('.ytimg.com')
+    h.endsWith('.ytimg.com') ||
+    h === 'douyinpic.com' ||
+    h.endsWith('.douyinpic.com') ||
+    h === 'byteimg.com' ||
+    h.endsWith('.byteimg.com')
   );
 }
 

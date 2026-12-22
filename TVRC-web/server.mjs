@@ -24,6 +24,11 @@ import {
 } from './lib/store.mjs';
 import { buildTvLocalUri, isAllowedLocalPath } from './lib/tv_probe.mjs';
 import {
+  DOUYIN_USER_AGENT,
+  isAllowedDouyinMediaUrl,
+  isValidAwemeId,
+} from './lib/douyin.mjs';
+import {
   isAllowedYoutubeSegUrl,
   isValidYoutubeId,
   rewriteHlsPlaylist,
@@ -374,6 +379,69 @@ async function handleYoutubeRelay(req, res, urlObj) {
   return sendText(res, 404, 'not found\n');
 }
 
+async function handleDouyinRelay(req, res, urlObj) {
+  const id = urlObj.searchParams.get('id') || '';
+  if (!isValidAwemeId(id)) return sendText(res, 400, 'invalid douyin video id\n');
+  const isHead = req.method === 'HEAD';
+  const streamId = `dy-${id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  engine.trackStreamStart(streamId, 'video', `dy:${id}`, isHead);
+  const ctrl = new AbortController();
+  req.on('close', () => ctrl.abort());
+  let failure = null;
+  let bytes = 0;
+  try {
+    let mediaUrl = await engine.douyin.resolveStreamUrl(id, false);
+    if (!isAllowedDouyinMediaUrl(mediaUrl)) {
+      return sendText(res, 403, 'douyin media host not allowed\n');
+    }
+    const reqHeaders = {
+      'User-Agent': DOUYIN_USER_AGENT,
+      Referer: 'https://www.douyin.com/',
+    };
+    if (req.headers.range) reqHeaders.Range = req.headers.range;
+    let upstream = await fetch(mediaUrl, { headers: reqHeaders, signal: ctrl.signal, redirect: 'follow' });
+    // If signed CDN URL expired (403/410), refresh once via Playwright helper
+    if (upstream.status === 403 || upstream.status === 410) {
+      mediaUrl = await engine.douyin.resolveStreamUrl(id, true);
+      if (!isAllowedDouyinMediaUrl(mediaUrl)) {
+        return sendText(res, 403, 'douyin media host not allowed\n');
+      }
+      upstream = await fetch(mediaUrl, { headers: reqHeaders, signal: ctrl.signal, redirect: 'follow' });
+    }
+    const respHeaders = {
+      'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store',
+    };
+    for (const k of ['content-length', 'content-range']) {
+      const v = upstream.headers.get(k);
+      if (v) respHeaders[k] = v;
+    }
+    res.writeHead(upstream.status, respHeaders);
+    if (isHead || !upstream.body) {
+      res.end();
+      engine.recordRelayEvent('video', `dy:${id}`, upstream.status, 0, 'HEAD', true);
+      return;
+    }
+    for await (const chunk of upstream.body) {
+      if (res.writableEnded || res.destroyed || ctrl.signal.aborted) break;
+      const buf = Buffer.from(chunk);
+      bytes += buf.length;
+      engine.trackStreamChunk(streamId, buf.length);
+      res.write(buf);
+    }
+    if (!res.writableEnded) res.end();
+    engine.recordRelayEvent('video', `dy:${id}`, upstream.status, bytes, respHeaders['content-range'] ? '206' : '200', true);
+  } catch (err) {
+    failure = ctrl.signal.aborted ? 'CLIENT_CLOSED' : 'UPSTREAM_ERROR';
+    if (!res.headersSent) sendText(res, 502, `douyin stream error: ${err?.message || ''}\n`);
+    else res.destroy();
+    engine.recordRelayEvent('video', `dy:${id}`, 502, bytes, err?.message || 'aborted', true);
+  } finally {
+    engine.trackStreamEnd(streamId, failure, isHead);
+  }
+}
+
 async function handleCoverProxy(res, urlObj) {
   const raw = urlObj.searchParams.get('url') || '';
   let target;
@@ -386,9 +454,12 @@ async function handleCoverProxy(res, urlObj) {
     return sendText(res, 403, 'host not allowed');
   }
   try {
-    const isYtImg = target.hostname.toLowerCase().endsWith('ytimg.com');
+    const hostLow = target.hostname.toLowerCase();
+    const isYtImg = hostLow.endsWith('ytimg.com');
+    const isDyImg = hostLow.endsWith('douyinpic.com') || hostLow.endsWith('byteimg.com');
     const coverHeaders = { 'User-Agent': LIVE_HEADERS['User-Agent'] };
-    if (!isYtImg) coverHeaders.Referer = 'https://www.bilibili.com/';
+    if (isDyImg) coverHeaders.Referer = 'https://www.douyin.com/';
+    else if (!isYtImg) coverHeaders.Referer = 'https://www.bilibili.com/';
     const upstream = await fetch(target.toString(), { headers: coverHeaders });
     if (!upstream.ok) return sendText(res, upstream.status, 'upstream error');
     const buf = Buffer.from(await upstream.arrayBuffer());
@@ -1013,6 +1084,9 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/yt/')) {
       return await handleYoutubeRelay(req, res, urlObj);
     }
+    if (p === '/dy/video') {
+      return await handleDouyinRelay(req, res, urlObj);
+    }
     if (p === '/api/proxy/cover') {
       return await handleCoverProxy(res, urlObj);
     }
@@ -1063,6 +1137,9 @@ function startLanRelay() {
       }
       if (p.startsWith('/yt/')) {
         return await handleYoutubeRelay(req, res, urlObj);
+      }
+      if (p === '/dy/video') {
+        return await handleDouyinRelay(req, res, urlObj);
       }
       return sendText(res, 404, 'not found\n');
     } catch (err) {

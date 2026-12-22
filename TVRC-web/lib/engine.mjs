@@ -32,6 +32,7 @@ import {
   scanTvLocalMedia,
   stripPngPrefix,
 } from './tv_probe.mjs';
+import { DouyinClient, parseDouyinUrl } from './douyin.mjs';
 import { YoutubeClient, parseYoutubeUrl } from './youtube.mjs';
 
 function shQuote(str) {
@@ -82,10 +83,11 @@ async function resolveAdbBinary() {
 }
 
 export class TvrcEngine {
-  constructor(store, bili = new BiliClient(), youtube = new YoutubeClient()) {
+  constructor(store, bili = new BiliClient(), youtube = new YoutubeClient(), douyin = new DouyinClient()) {
     this.store = store;
     this.bili = bili;
     this.youtube = youtube;
+    this.douyin = douyin;
     this.sseClients = new Set();
     this.roomLiveCache = {};
     this.lastSelfTest = [];
@@ -697,6 +699,10 @@ export class TvrcEngine {
     if (ytId) {
       return `${base}/yt/master.m3u8?id=${encodeURIComponent(ytId)}`;
     }
+    const dyId = item.dyId || parseDouyinUrl(item.sourceUrl || '')?.awemeId;
+    if (dyId) {
+      return `${base}/dy/video?id=${encodeURIComponent(dyId)}`;
+    }
     return item.sourceUrl || '';
   }
 
@@ -1117,6 +1123,43 @@ export class TvrcEngine {
               sourceUrl: v.url,
             })),
             cover: data.meta?.cover || data.items[0]?.cover || '',
+            sourceUrl: s.url,
+          });
+          importedItems.push(item);
+          results.push({ ok: true, updated, input: entry, title: item.title, kind: 'SERIES', id: item.id });
+        } else if (s.type === 'douyin_video') {
+          const info = await this.douyin.getVideoInfo(s.awemeId);
+          const { item, updated } = this.store.upsertLibraryItem({
+            id: `dy-${info.awemeId}`,
+            kind: 'VIDEO',
+            title: info.title,
+            subtitle: `${info.author || '抖音'} · 抖音`,
+            dyId: info.awemeId,
+            durationMs: info.durationMs,
+            cover: info.cover,
+            sourceUrl: info.sourceUrl,
+          });
+          importedItems.push(item);
+          results.push({ ok: true, updated, input: entry, title: item.title, kind: 'VIDEO', id: item.id });
+        } else if (s.type === 'douyin_user') {
+          const data = await this.douyin.getUserProfile(s.url, 200);
+          const safeKey = String(s.secUid).slice(-16).replace(/[^A-Za-z0-9_-]/g, '');
+          const { item, updated } = this.store.upsertLibraryItem({
+            id: `dy-user-${safeKey}`,
+            kind: 'SERIES',
+            title: `${data.title}（抖音）`,
+            subtitle: `共 ${data.items.length} 条公开视频 · 抖音`,
+            episodes: data.items.map((v, idx) => ({
+              id: `dy:${v.awemeId}`,
+              kind: 'VIDEO',
+              title: v.title || `视频 ${idx + 1}`,
+              subtitle: `抖音 · ${v.awemeId}`,
+              dyId: v.awemeId,
+              durationMs: v.durationMs,
+              cover: v.cover,
+              sourceUrl: v.sourceUrl,
+            })),
+            cover: data.items[0]?.cover || '',
             sourceUrl: s.url,
           });
           importedItems.push(item);
