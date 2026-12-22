@@ -1,0 +1,48 @@
+# ---- TVRC-web 运行期状态与备份（含用户数据、电视地址及可能的口令哈希）----
+TVRC-web/data/
+*.bak
+*.bak.*
+*.tmp
+
+# ---- 依赖与缓存 ----
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# ---- TVRC-andrive 构建产物与本地环境 ----
+TVRC-andrive/.gradle/
+TVRC-andrive/.kotlin/
+TVRC-andrive/build/
+TVRC-andrive/app/build/
+TVRC-andrive/core/build/
+TVRC-andrive/local.properties
+TVRC-andrive/tools/gradle-8.10.2/
+TVRC-andrive/verify-out/
+TVRC-andrive/.analysis/
+*.class
+*.apk
+*.aab
+*.iml
+.idea/
+
+# ---- 媒体临时文件与日志 ----
+*.flv
+*.ts
+*.mp4
+*.mkv
+*.log
+*.png.bak
+
+# ---- 密钥与环境变量 ----
+.env
+.env.*
+*.jks
+*.keystore
+*.pem
+*.key
+
+# ---- 系统杂项 ----
+.DS_Store
+Thumbs.db

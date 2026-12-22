@@ -1,0 +1,19 @@
+{
+  "name": "TVRC · B站电视遥控器",
+  "short_name": "TVRC",
+  "description": "局域网 B 站直播与点播电视遥控台",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0B0D12",
+  "theme_color": "#0B0D12",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
