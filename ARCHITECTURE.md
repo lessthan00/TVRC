@@ -133,7 +133,7 @@ flowchart LR
 | `POST /api/tv/local-media` | ADB 扫描 `/storage`、`/mnt/media_rw`、`/sdcard/Movies\|Download\|DCIM`（`-print0` 安全处理中文/空格/`#`） |
 | `POST /api/selftest` / `POST /api/tvs/check` | 系统自检 / 多台电视批量 TCP 检测 |
 | `GET /api/diagnostics/export` / `POST /api/diagnostics/clear` | 脱敏诊断包导出 `.txt` / 清空 |
-| `GET /api/auth/status` / `POST /api/auth/{login,logout,set-pin}` | 可选访问口令锁（当前默认未开启） |
+| `GET /api/auth/status` / `POST /api/auth/{login,logout,set-pin}` | 访问口令锁（**线上已开启**，口令哈希存 `data/state.json`，未登录调用 `/api/*` 返回 `401`；`/api/health` 与 `:8100` 拉流面不受影响） |
 | `GET /api/douyin/cookie/status` / `POST\|DELETE /api/douyin/cookie` | 上传/粘贴解析 `cookie.txt`（支持 Netscape/JSON/`storage_state`/cURL/HTTP 头，`0600` 存 `data/douyin_cookie.json`），状态接口严格脱敏不回显值 |
 | `GET /api/proxy/cover?url=...` | 封面防盗链代理（严格白名单：`*.hdslb.com` / `*.bilivideo.com` / `*.ytimg.com` / `*.douyinpic.com` / `*.byteimg.com`；按域名匹配 Referer） |
 
@@ -163,13 +163,19 @@ flowchart LR
 5. **B 站 UP 主全量拉取**：`/x/space/wbi/arc/search` 在连续翻页时会触发 `HTTP 412` 风控。必须首选 **`x/v2/medialist/resource/list?type=1&biz_id=<mid>&otype=2`**（首屏 `oid=0, ps=100`，后续 `oid=last.id, ps=50`，因为 `oid!=0` 时 `ps=100` 会报 `-400`），仅在无数据时回退 WBI/旧接口。
 6. **流量计数与隔离**：`recordRelayEvent(..., alreadyCounted=true)` 防止 `totalBytes` 双倍累计；`PUT /api/config` 不得在省略字段时重置 `control_mode`；`TVRC-web` 所有 `_execAdb` 必须走 `_adbChain` 串行队列。
 7. **防 SSRF 与路径穿越**：
-   - 封面代理仅允许 `*.hdslb.com`、`*.bilivideo.com`、`*.ytimg.com`；
-   - YouTube `/yt/seg` 仅允许 `*.googlevideo.com`（实测内网 URL 返回 `403`）；
+   - 封面代理仅允许 `*.hdslb.com`、`*.bilivideo.com`、`*.ytimg.com`、`*.douyinpic.com`、`*.byteimg.com`（按域名匹配 Referer）；
+   - YouTube `/yt/seg` 仅允许 `*.googlevideo.com`（实测内网 URL 返回 `403`），支持 `HEAD` 请求；
+   - 抖音 `/dy/video` 仅允许 `*.douyinvod.com`/`*.zjcdn.com`/`*.bytecdn.cn` 等 CDN，签名过期 `403/410` 时丢弃旧 body 后刷新一次；
    - SSDP 描述仅抓同 IP 私网 HTTP；
    - `tv-local://` 强绑定电视 `host:port` 并禁 `..`；
    - 遥控按键仅允许 `TV_KEY_MAP` 白名单；
    - `serveStatic` / `serveAsset` 校验目录边界防穿越。
-8. **Kotlin 2.0 注意**：KDoc 注释内勿写 `/api/*`（会开嵌套块注释）；`for` 循环里勿写 `ifBlank { continue }`；`Json.kt` 无 `boolOrNull()`，请使用 `(node as? JsonValue.Bool)?.value == true`。
+8. **性能与并发护栏（勿退化）**：
+   - **SSE / `/api/state` 瘦身**：`store.getPublicState()` 对超过 10 条的合集不广播全量 `episodes`/`bvids`（只发 `episodeCount`），队列超过 60 项仅发当前索引附近窗口（`queueTotal` + `queueWindowStart`）；前端点「选集」时按需调 `GET /api/library/:id`（且抽屉最多渲染 120 集防 DOM 卡顿）。实测含 3,900+ 集数据时 `/api/state` 仅 **`~49 KB`（`< 10 ms`）**。
+   - **Singleflight 去重**：`YoutubeClient.resolveHls()` 与 `DouyinClient.resolveStreamUrl()` 已按视频 ID 合并并发解析，避免同时拉起多个 `yt-dlp` / Chromium 进程。
+   - **可移植路径**：`adb`、`yt-dlp`、Python 解释器均使用 `os.homedir()` 或环境变量（`TVRC_ADB_PATH` / `TVRC_YTDLP_PATH` / `TVRC_PYTHON_PATH`），勿写死用户名路径。
+   - **Android 自动隐藏 Web 专有项**：前端请求 `/api/douyin/cookie/status` 返回 `404` 时自动隐藏 `#dyCookieSection`。
+   - **Kotlin 2.0 注意**：KDoc 注释内勿写 `/api/*`（会开嵌套块注释）；`for` 循环里勿写 `ifBlank { continue }`；`Json.kt` 无 `boolOrNull()`，请使用 `(node as? JsonValue.Bool)?.value == true`。
 9. **平台支持边界**：
    - **B 站 / 直链 / `tv-local://`**：Web 与 Android 双端支持；
    - **YouTube**：仅 `TVRC-web` 服务端支持（依赖本机 `~/.local/bin/yt-dlp`，手机独立 App 无法自带 `yt-dlp`）；
@@ -206,10 +212,11 @@ cd /home/wsy/TVRC/TVRC-andrive && JAVA_HOME=/home/wsy/.local/jdk-17 bash ./gradl
 ## 8. 当前验证状态与剩余待办
 
 - **已验证通过**：
-  - `TVRC-web` 单测/集成 **35/35**、Playwright E2E（桌面+手机）全绿、公网 `https://tvrc.cdcy6.cn` 正常；
-  - `TVRC-andrive` `:core:test` **231/231**、`:app:testDebugUnitTest` **69/69**、`assembleDebug` 成功（`app-debug.apk`，`1.4 MB`，已同步最新 `TVRC-web/public/`）；
+  - `TVRC-web` 单测/集成 **35/35**、Playwright E2E（桌面+手机）全绿、公网 `https://tvrc.cdcy6.cn` 正常（`/api/state` 瘦身后 **`~49 KB`**，未登录拦截 **`401`**，口令锁已开启）；
+  - `TVRC-andrive` `:core:test` **231/231**、`:app:testDebugUnitTest` **69/69**、`assembleDebug` 成功（`app-debug.apk`，`1.4 MB`，已同步最新 **`app.js?v=20261222r`**）；
   - 小米电视 `MiTV4C`（`192.168.10.139:5555`，Android `6.0.1` / API `23`，`is.xyz.mpv 2025-08-25-release`）全链路真机验收通过（详见 [FIELD_TEST_REPORT.md](file:///home/wsy/TVRC/FIELD_TEST_REPORT.md)）：直播切换/抢播/失败保留/`allowOverride`/`autoWake`、强杀自动恢复、点播 `206`、断点续播 `--ei position`、多 P 队列、3×3 全部 9 个遥控键、节目单到点触发与自动关闭、重启续播/停播不续播、B 站 UP 主 `23191782` 全量 `1694/1694` 导入（`3.45s`）、YouTube `kPK1TVtO-Pk` 720p 双轨音画实播与 `@wujixuanshi` 频道 `2200` 条导入、抖音主页 `未明子` 导入（自动过滤图文笔记）与 `7720209718219771179` 1080p 原画实播（`206 Range`）。
 - **待硬件/用户确认的边界**：
   - **外置 U 盘实插**：当前电视未插 U 盘（`/mnt/media_rw` 为 `Permission denied`），插入后可复测 `sm list-volumes public` 与 `tv-local://` 长时播放；
   - **安卓 App 真机安装验证**：`app-debug.apk` 安装到真实手机后可验证局域网直连电视与长期前台保活；
-  - **可选功能**：访问口令锁（当前默认关闭）；若后续需要支持抖音主页导入，需用户提供合法已登录 Cookie（不绕过平台验证码/扫码门禁）。
+  - **抖音 Cookie 维护**：`TVRC-web/data/douyin_cookie.json`（`0600` 权限，已在 `.gitignore` 排除）过期后由用户在网页「设置 → 高级与调试 → 抖音 Cookie」重新上传 `cookie.txt`；
+  - **访问口令安全**：线上口令锁已开启，**严禁将明文口令写入文档、日志或 Git**；如需修改/关闭请在网页「设置 → 高级与调试 → 访问口令」操作。
