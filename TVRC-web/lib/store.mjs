@@ -159,6 +159,7 @@ export function createDefaultState() {
       live_qn: 250,
       control_mode: 'adb',
       idle_content_id: '',
+      idle_content_ids: [],
       idle_random_favorite: false,
       auto_resume: true,
       repeat_playlist: false,
@@ -438,10 +439,16 @@ export class StateStore {
     try {
       const raw = JSON.parse(fs.readFileSync(this.statePath, 'utf8'));
       const def = createDefaultState();
+      const cfg = { ...def.config, ...(raw.config || {}) };
+      if (!Array.isArray(cfg.idle_content_ids)) {
+        cfg.idle_content_ids = cfg.idle_content_id ? [String(cfg.idle_content_id).trim()].filter(Boolean) : [];
+      } else {
+        cfg.idle_content_ids = [...new Set(cfg.idle_content_ids.map((x) => String(x || '').trim()).filter(Boolean))];
+      }
       return {
         ...def,
         ...raw,
-        config: { ...def.config, ...(raw.config || {}) },
+        config: cfg,
         auth: { ...def.auth, ...(raw.auth || {}) },
         library: Array.isArray(raw.library) ? raw.library : def.library,
         schedules: Array.isArray(raw.schedules) ? raw.schedules : [],

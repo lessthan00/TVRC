@@ -165,6 +165,24 @@ test('HTTP control plane & relay integration matrix', async (t) => {
     assert.deepEqual(updatedSch.itemIds, []);
     assert.equal(updatedSch.itemId, '');
     await fetch(`${baseUrl}/api/schedules/${schId}`, { method: 'DELETE' });
+
+    // idle_content_ids sync & cleanup on library delete
+    const cfgRes = await fetch(`${baseUrl}/api/config`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ idle_content_ids: ['live-21452505', 'live-6'] }),
+    });
+    assert.equal(cfgRes.status, 200);
+    const cfgJ = await cfgRes.json();
+    assert.deepEqual(cfgJ.config.idle_content_ids, ['live-21452505', 'live-6']);
+    assert.equal(cfgJ.config.idle_content_id, 'live-21452505');
+
+    // Reset idle_content_ids cleanly
+    await fetch(`${baseUrl}/api/config`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ idle_content_ids: [] }),
+    });
   }
 
   // 4. Relay isolation on :relayPort, whitelist, live no-Range, VOD Range 206, no double-count totalBytes

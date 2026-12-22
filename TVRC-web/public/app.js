@@ -14,7 +14,8 @@ const TRIGGER_LABELS = {
   monitor: '开播抢播',
   retry: '手动重试',
   scheduled: '自动切台',
-  fallback: '空闲默认播放',
+  'video-end': '播完自动连播',
+  fallback: '空闲轮播',
   'random-favorite': '随机收藏',
 };
 
@@ -24,6 +25,10 @@ const ui = {
   tab: 'library',
   filter: '全部',
   search: '',
+  scheduleSearch: '',
+  scheduleFilter: '全部',
+  dirSearch: new Map(),
+  dirLimit: new Map(),
   expanded: new Set(),
   episodesCache: new Map(),
   state: null,
@@ -32,7 +37,12 @@ const ui = {
   autoPrompted: false,
   selectedDays: new Set(),
   selectedSchItems: [],
+  schPickerSearch: '',
   selectedPlItems: [],
+  plPickerSearch: '',
+  selectedIdleItems: [],
+  idleSearch: '',
+  idleDirty: false,
   tvFilter: 'all',
   tvFilterQuery: '',
   tvScanRunning: false,
@@ -840,6 +850,15 @@ function renderLibrary() {
   }
 
   const currentId = s.playback?.current?.parentId || s.playback?.current?.id;
+  const currentEpKey = s.playback?.current?.id || '';
+  const activeEl = document.activeElement;
+  const focusedDirId = activeEl?.classList?.contains('dir-search') ? activeEl.dataset.dirId : '';
+  const focusedDirPos = focusedDirId ? activeEl.selectionStart : null;
+  const savedScrolls = new Map();
+  grid.querySelectorAll('.episode-drawer[data-drawer-id]').forEach((d) => {
+    savedScrolls.set(d.dataset.drawerId, d.scrollTop);
+  });
+
   grid.innerHTML = filtered
     .map((it) => {
       const coverSrc = it.cover ? `/api/proxy/cover?url=${encodeURIComponent(it.cover)}` : '';
@@ -861,21 +880,43 @@ function renderLibrary() {
       const epCount = Math.max(Number(it.episodeCount || 0), Array.isArray(it.episodes) ? it.episodes.length : 0);
       const cachedEps = ui.episodesCache.get(it.id);
       const displayEps = cachedEps?.length ? cachedEps : (Array.isArray(it.episodes) ? it.episodes : []);
-      const MAX_DRAWER_EPS = 120;
+      const dirQ = (ui.dirSearch.get(it.id) || '').trim().toLowerCase();
+      const filteredEps = dirQ
+        ? displayEps.filter((ep) => `${ep.title || ''} ${ep.subtitle || ''} ${ep.bvid || ''}`.toLowerCase().includes(dirQ))
+        : displayEps;
+      const dirLim = Number(ui.dirLimit.get(it.id) || 120);
+      const shownEps = filteredEps.slice(0, dirLim);
+      const hasMoreEps = filteredEps.length > shownEps.length;
       const drawerHtml =
         isExpanded && epCount > 1
           ? displayEps.length
-            ? `<div class="episode-drawer">${displayEps
-                .slice(0, MAX_DRAWER_EPS)
-                .map(
-                  (ep) => `
-              <div class="ep-row">
-                <span class="ep-title">${esc(ep.title)}</span>
-                <button class="btn btn-sm btn-ghost" data-action="play-ep" data-id="${esc(it.id)}" data-ep="${esc(ep.id)}" type="button">播放</button>
-              </div>`
-                )
-                .join('')}${displayEps.length > MAX_DRAWER_EPS ? `<div class="muted" style="font-size:11px;padding:6px 8px;text-align:center">仅展示前 ${MAX_DRAWER_EPS} / 共 ${displayEps.length} 集（点「播放」可按序连播全部）</div>` : ''}</div>`
-            : `<div class="episode-drawer"><div class="muted" style="font-size:12px;padding:8px">正在加载选集…</div></div>`
+            ? `<div class="episode-drawer" data-drawer-id="${esc(it.id)}">${
+                displayEps.length > 5
+                  ? `<div class="dir-toolbar"><input type="search" class="dir-search" data-dir-id="${esc(it.id)}" value="${esc(ui.dirSearch.get(it.id) || '')}" placeholder="搜索目录（共 ${displayEps.length} 集）" /></div>`
+                  : ''
+              }<div class="ep-list">${
+                shownEps.length
+                  ? shownEps
+                      .map((ep, idx) => {
+                        const isCurEp =
+                          isCurrent &&
+                          (currentEpKey === `${it.id}::${ep.id}` ||
+                            currentEpKey === `${it.id}::${ep.bvid}:${ep.cid}` ||
+                            (ep.bvid && s.playback?.current?.bvid === ep.bvid && (!ep.cid || Number(s.playback?.current?.cid) === Number(ep.cid))));
+                        return `
+              <div class="ep-row ${isCurEp ? 'is-current-ep' : ''}">
+                <span class="ep-title" title="${esc(ep.title)}">${isCurEp ? '▶ ' : ''}${esc(ep.title)}</span>
+                <button class="btn btn-sm btn-ghost" data-action="play-ep" data-id="${esc(it.id)}" data-ep="${esc(ep.id)}" type="button">${isCurEp ? '重播' : '播放'}</button>
+              </div>`;
+                      })
+                      .join('')
+                  : `<div class="muted" style="font-size:12px;padding:6px">无匹配分集</div>`
+              }${
+                hasMoreEps
+                  ? `<button type="button" class="btn btn-sm btn-ghost dir-more-btn" data-action="dir-more" data-id="${esc(it.id)}">显示更多（${shownEps.length} / ${filteredEps.length}）</button>`
+                  : ''
+              }</div></div>`
+            : `<div class="episode-drawer" data-drawer-id="${esc(it.id)}"><div class="muted" style="font-size:12px;padding:8px">正在加载目录…</div></div>`
           : '';
 
       return `
@@ -900,7 +941,7 @@ function renderLibrary() {
                 ? `<button class="btn btn-sm btn-secondary btn-play" data-action="copy" data-url="${esc(it.sourceUrl)}" type="button">复制链接</button>`
                 : `<button class="btn btn-sm btn-primary btn-play" data-action="play" data-id="${esc(it.id)}" type="button">播放</button>`
             }
-            ${epCount > 1 ? `<button class="btn btn-sm btn-ghost" data-action="expand" data-id="${esc(it.id)}" type="button">${isExpanded ? '收起' : `选集 (${epCount})`}</button>` : ''}
+            ${epCount > 1 ? `<button class="btn btn-sm btn-ghost" data-action="expand" data-id="${esc(it.id)}" type="button">${isExpanded ? '收起目录' : `展开目录 (${epCount})`}</button>` : ''}
             <button class="icon-btn fav ${it.favorite ? 'active' : ''}" data-action="fav" data-id="${esc(it.id)}" title="收藏" type="button">
               <svg viewBox="0 0 24 24" fill="${it.favorite ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.9"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
             </button>
@@ -912,20 +953,49 @@ function renderLibrary() {
         </article>`;
     })
     .join('');
+
+  savedScrolls.forEach((top, drawerId) => {
+    const d = [...grid.querySelectorAll('.episode-drawer[data-drawer-id]')].find((el) => el.dataset.drawerId === drawerId);
+    if (d) d.scrollTop = top;
+  });
+  if (focusedDirId) {
+    const inp = [...grid.querySelectorAll('.dir-search[data-dir-id]')].find((el) => el.dataset.dirId === focusedDirId);
+    if (inp) {
+      inp.focus();
+      if (focusedDirPos != null) inp.setSelectionRange(focusedDirPos, focusedDirPos);
+    }
+  }
 }
 
 function renderSchedules() {
   const s = ui.state;
   if (!s) return;
+  $$('#scheduleFilters .chip').forEach((btn) => btn.classList.toggle('active', btn.dataset.schFilter === ui.scheduleFilter));
   const list = $('#scheduleList');
-  if (!s.schedules.length) {
-    list.innerHTML = `<div class="empty-state">暂无节目单</div>`;
+  const q = (ui.scheduleSearch || '').trim().toLowerCase();
+  const filtered = (s.schedules || []).filter((sch) => {
+    const isTemp = !Array.isArray(sch.days) || sch.days.length === 0;
+    if (ui.scheduleFilter === '已开启' && !sch.enabled) return false;
+    if (ui.scheduleFilter === '已关闭' && sch.enabled) return false;
+    if (ui.scheduleFilter === '临时' && !isTemp) return false;
+    if (!q) return true;
+    const ids = Array.isArray(sch.itemIds) && sch.itemIds.length ? sch.itemIds : [sch.itemId].filter(Boolean);
+    const itemTitles = ids.map((id) => s.library.find((x) => x.id === id)?.title || '').join(' ');
+    const timeStr = `${String(sch.hour).padStart(2, '0')}:${String(sch.minute).padStart(2, '0')}`;
+    const daysStr = isTemp ? '临时 仅一次' : sch.days.length === 7 ? '每天' : `周${sch.days.map((d) => WEEKDAY_NAMES[d - 1]).join('')}`;
+    const stateStr = sch.enabled ? '已开启 打开' : '已关闭 关闭';
+    return `${sch.title || ''} ${timeStr} ${daysStr} ${stateStr} ${itemTitles}`.toLowerCase().includes(q);
+  });
+
+  if (!filtered.length) {
+    list.innerHTML = `<div class="empty-state">${s.schedules.length ? '无匹配节目单' : '暂无节目单'}</div>`;
   } else {
-    list.innerHTML = s.schedules
+    list.innerHTML = filtered
       .map((sch) => {
-        const days = Array.isArray(sch.days) && sch.days.length
+        const isTemp = !Array.isArray(sch.days) || sch.days.length === 0;
+        const days = !isTemp
           ? sch.days.length === 7 ? '每天' : `周${sch.days.map((d) => WEEKDAY_NAMES[d - 1]).join('')}`
-          : '仅一次';
+          : '临时';
         const ids = Array.isArray(sch.itemIds) && sch.itemIds.length ? sch.itemIds : [sch.itemId].filter(Boolean);
         const preview =
           ids.length > 1
@@ -942,7 +1012,7 @@ function renderSchedules() {
             <div class="schedule-body">
               <div class="schedule-title">${esc(sch.title)}</div>
               <div class="schedule-meta">
-                <span class="badge ${days === '仅一次' ? 'badge-warn' : 'badge-subtle'}">${esc(days)}</span>
+                <span class="badge ${isTemp ? 'badge-warn' : 'badge-subtle'}">${esc(days)}</span>
                 ${sch.wake ? '<span class="badge badge-subtle">唤醒</span>' : ''}
                 ${ids.length > 1 ? `<span class="badge badge-subtle">${ids.length} 项</span>` : ''}
               </div>
@@ -954,16 +1024,37 @@ function renderSchedules() {
               <button class="icon-btn" data-sch="del" data-id="${esc(sch.id)}" title="删除" type="button">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
               </button>
-              <input type="checkbox" class="switch" data-sch="toggle" data-id="${esc(sch.id)}" ${sch.enabled ? 'checked' : ''} />
+              <label class="switch-wrap" title="${sch.enabled ? '关闭节目单' : '打开节目单'}">
+                <input type="checkbox" class="switch" data-sch="toggle" data-id="${esc(sch.id)}" ${sch.enabled ? 'checked' : ''} />
+                <span>${sch.enabled ? '已开' : '已关'}</span>
+              </label>
             </div>
           </div>`;
       })
       .join('');
   }
-  const recs = s.records.filter((r) => r.kind === 'schedule' || r.kind === 'play').slice(0, 15);
+  const recs = s.records.filter((r) => r.kind === 'schedule' || r.kind === 'play' || r.kind === 'switch').slice(0, 15);
   $('#scheduleRecords').innerHTML = recs.length
     ? recs.map((r) => `<div class="timeline-row"><span class="tl-time">${fmtTime(r.at)}</span><span>${esc(r.text)}</span></div>`).join('')
     : '<span class="muted" style="font-size:12px">暂无记录</span>';
+}
+
+function getConfiguredIdleIds(cfg) {
+  if (Array.isArray(cfg?.idle_content_ids) && cfg.idle_content_ids.length > 0) {
+    return cfg.idle_content_ids.filter(Boolean);
+  }
+  return cfg?.idle_content_id ? [cfg.idle_content_id] : [];
+}
+
+function renderIdlePicker() {
+  const countEl = $('#idleSelectedCount');
+  if (countEl) countEl.textContent = `已选 ${ui.selectedIdleItems.length} 项`;
+  renderOrderPicker('#idleSelectedOrder', '#idleItemPicker', ui.selectedIdleItems, 'data-idle-ord', 'data-idle-pick', ui.idleSearch, 'data-idle-rm');
+  const sumEl = $('#continuousSummary');
+  if (sumEl) {
+    const savedCount = getConfiguredIdleIds(ui.state?.config).length;
+    sumEl.textContent = savedCount > 0 ? `连续播放与空闲策略 · 空闲轮播 ${savedCount} 项` : '连续播放与空闲策略';
+  }
 }
 
 function syncContinuousForm() {
@@ -971,17 +1062,15 @@ function syncContinuousForm() {
   if (!s) return;
   const ar = $('#cfgAutoResume');
   const rf = $('#cfgIdleRandomFav');
-  const sel = $('#cfgIdleContentId');
-  if (!ar || !rf || !sel) return;
-  if (document.activeElement !== sel) {
-    const playable = (s.library || []).filter((i) => !i.isWebPage);
-    sel.innerHTML =
-      `<option value="">关闭</option>` +
-      playable.map((it) => `<option value="${esc(it.id)}">${esc(it.title)}</option>`).join('');
-    sel.value = s.config.idle_content_id || '';
+  if (!ar || !rf) return;
+  if (!ui.idleDirty) {
+    ar.checked = s.config.auto_resume !== false;
+    rf.checked = Boolean(s.config.idle_random_favorite);
+    ui.selectedIdleItems = [...getConfiguredIdleIds(s.config)];
   }
-  ar.checked = s.config.auto_resume !== false;
-  rf.checked = Boolean(s.config.idle_random_favorite);
+  if (document.activeElement !== $('#idleSearchInput')) {
+    renderIdlePicker();
+  }
 }
 
 function renderMonitors() {
@@ -1060,48 +1149,68 @@ function openScheduleModal(existing = null) {
   $('#schWake').checked = existing ? Boolean(existing.wake) : true;
   ui.selectedDays = new Set(existing?.days || []);
   ui.selectedSchItems = existing ? [...(existing.itemIds?.length ? existing.itemIds : [existing.itemId]).filter(Boolean)] : [];
+  ui.schPickerSearch = '';
+  if ($('#schPickerSearch')) $('#schPickerSearch').value = '';
   renderSchDays();
-  renderOrderPicker('#schSelectedOrder', '#schItemPicker', ui.selectedSchItems, 'data-ord', 'data-pick-id');
+  renderOrderPicker('#schSelectedOrder', '#schItemPicker', ui.selectedSchItems, 'data-ord', 'data-pick-id', ui.schPickerSearch, 'data-sch-rm');
   $('#scheduleModal').classList.remove('hidden');
 }
 
 function openPlaylistModal() {
   ui.selectedPlItems = [];
+  ui.plPickerSearch = '';
+  if ($('#plPickerSearch')) $('#plPickerSearch').value = '';
   $('#plRepeat').checked = false;
-  renderOrderPicker('#plSelectedOrder', '#plItemPicker', ui.selectedPlItems, 'data-pl-ord', 'data-pl-pick');
+  renderOrderPicker('#plSelectedOrder', '#plItemPicker', ui.selectedPlItems, 'data-pl-ord', 'data-pl-pick', ui.plPickerSearch, 'data-pl-rm');
   $('#playlistModal').classList.remove('hidden');
 }
 
-function renderOrderPicker(orderSel, pickerSel, selectedArr, ordAttr, pickAttr) {
+function renderOrderPicker(orderSel, pickerSel, selectedArr, ordAttr, pickAttr, searchQuery = '', rmAttr = '') {
   const lib = ui.state?.library || [];
   const playable = lib.filter((i) => !i.isWebPage);
+  const q = String(searchQuery || '').trim().toLowerCase();
+  const filtered = q
+    ? playable.filter((it) => `${it.title || ''} ${it.subtitle || ''} ${it.bvid || ''} ${it.roomId || ''}`.toLowerCase().includes(q))
+    : playable;
   const orderEl = $(orderSel);
   if (orderEl) {
     orderEl.classList.toggle('hidden', selectedArr.length < 1);
     orderEl.innerHTML = selectedArr
       .map((id, idx) => {
         const it = lib.find((x) => x.id === id);
-        return `<div class="order-row"><span class="muted">${idx + 1}.</span><span class="o-title">${esc(it?.title || id)}</span><button type="button" class="order-btn" ${ordAttr}="up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''}>↑</button><button type="button" class="order-btn" ${ordAttr}="down" data-idx="${idx}" ${idx === selectedArr.length - 1 ? 'disabled' : ''}>↓</button></div>`;
+        return `<div class="order-row"><span class="muted">${idx + 1}.</span><span class="o-title">${esc(it?.title || id)}</span><button type="button" class="order-btn" ${ordAttr}="up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''}>↑</button><button type="button" class="order-btn" ${ordAttr}="down" data-idx="${idx}" ${idx === selectedArr.length - 1 ? 'disabled' : ''}>↓</button>${rmAttr ? `<button type="button" class="order-btn del" ${rmAttr}="${idx}" title="移除">×</button>` : ''}</div>`;
       })
       .join('');
   }
-  $(pickerSel).innerHTML = playable.length
-    ? playable
-        .map(
-          (it) => `
+  const pickerEl = $(pickerSel);
+  if (!pickerEl) return;
+  pickerEl.innerHTML = filtered.length
+    ? filtered
+        .map((it) => {
+          const epCount = Math.max(Number(it.episodeCount || 0), Array.isArray(it.episodes) ? it.episodes.length : 0);
+          const tag = it.kind === 'LIVE' ? '直播' : epCount > 1 ? `合集 · ${epCount}集` : '视频';
+          return `
       <label class="picker-row">
         <input type="checkbox" ${pickAttr}="${esc(it.id)}" ${selectedArr.includes(it.id) ? 'checked' : ''} />
-        <span class="p-title">${esc(it.title)}</span>
-      </label>`
-        )
+        <span class="p-title" title="${esc(it.title)}">${esc(it.title)}</span>
+        <span class="picker-badge">${tag}</span>
+      </label>`;
+        })
         .join('')
-    : '<span class="muted" style="font-size:12px;padding:6px">请先导入内容</span>';
+    : `<span class="muted" style="font-size:12px;padding:6px;display:block">${playable.length ? '无匹配内容' : '请先导入内容'}</span>`;
 }
 
 function renderSchDays() {
   $$('#schDays .day-pill').forEach((btn) => btn.classList.toggle('selected', ui.selectedDays.has(Number(btn.dataset.day))));
   const sorted = [...ui.selectedDays].sort((a, b) => a - b);
-  $('#schDaysHint').textContent = sorted.length === 0 ? '重复：仅一次' : sorted.length === 7 ? '重复：每天' : `重复：周${sorted.map((d) => WEEKDAY_NAMES[d - 1]).join(' ')}`;
+  $('#btnSchTemp')?.classList.toggle('active', sorted.length === 0);
+  $('#btnSchDaily')?.classList.toggle('active', sorted.length === 7);
+  $('#schDaysHint').textContent =
+    sorted.length === 0
+      ? '类型：临时（执行一次后自动关闭）'
+      : sorted.length === 7
+        ? '类型：每天重复'
+        : `类型：每周${sorted.map((d) => WEEKDAY_NAMES[d - 1]).join(' ')}重复`;
 }
 
 let lastScannedLocalFiles = [];
@@ -1182,7 +1291,14 @@ async function doImport(autoPlay = false) {
     if (autoPlay && res.items?.length) {
       const firstPlayable = res.items.find((it) => !it.isWebPage);
       if (firstPlayable) {
-        await api('/api/playback/start', { method: 'POST', body: JSON.stringify({ itemId: firstPlayable.id }) });
+        const matchedRes = (res.results || []).find((r) => r.ok && r.id === firstPlayable.id);
+        await api('/api/playback/start', {
+          method: 'POST',
+          body: JSON.stringify({
+            itemId: firstPlayable.id,
+            index: Number(matchedRes?.initialIndex || 0),
+          }),
+        });
         setTab('playing');
       } else {
         toast('导入内容均为普通网页，无法直接播放', 'err');
@@ -1350,21 +1466,31 @@ function bindEvents() {
   $('#npBtnStartPlaylist')?.addEventListener('click', openPlaylistModal);
   $('#btnClosePlaylistModal')?.addEventListener('click', () => $('#playlistModal').classList.add('hidden'));
   $('#btnCancelPlaylistModal')?.addEventListener('click', () => $('#playlistModal').classList.add('hidden'));
+  $('#plPickerSearch')?.addEventListener('input', (e) => {
+    ui.plPickerSearch = e.target.value;
+    renderOrderPicker('#plSelectedOrder', '#plItemPicker', ui.selectedPlItems, 'data-pl-ord', 'data-pl-pick', ui.plPickerSearch, 'data-pl-rm');
+  });
   $('#plSelectedOrder')?.addEventListener('click', (e) => {
+    const rmBtn = e.target.closest('[data-pl-rm]');
+    if (rmBtn) {
+      ui.selectedPlItems.splice(Number(rmBtn.dataset.plRm), 1);
+      renderOrderPicker('#plSelectedOrder', '#plItemPicker', ui.selectedPlItems, 'data-pl-ord', 'data-pl-pick', ui.plPickerSearch, 'data-pl-rm');
+      return;
+    }
     const btn = e.target.closest('[data-pl-ord]');
     if (!btn) return;
     const idx = Number(btn.dataset.idx);
     const swap = btn.dataset.plOrd === 'up' ? idx - 1 : idx + 1;
     if (swap < 0 || swap >= ui.selectedPlItems.length) return;
     [ui.selectedPlItems[idx], ui.selectedPlItems[swap]] = [ui.selectedPlItems[swap], ui.selectedPlItems[idx]];
-    renderOrderPicker('#plSelectedOrder', '#plItemPicker', ui.selectedPlItems, 'data-pl-ord', 'data-pl-pick');
+    renderOrderPicker('#plSelectedOrder', '#plItemPicker', ui.selectedPlItems, 'data-pl-ord', 'data-pl-pick', ui.plPickerSearch, 'data-pl-rm');
   });
   $('#plItemPicker')?.addEventListener('change', (e) => {
     const id = e.target.dataset.plPick;
     if (!id) return;
     if (e.target.checked) { if (!ui.selectedPlItems.includes(id)) ui.selectedPlItems.push(id); }
     else ui.selectedPlItems = ui.selectedPlItems.filter((x) => x !== id);
-    renderOrderPicker('#plSelectedOrder', '#plItemPicker', ui.selectedPlItems, 'data-pl-ord', 'data-pl-pick');
+    renderOrderPicker('#plSelectedOrder', '#plItemPicker', ui.selectedPlItems, 'data-pl-ord', 'data-pl-pick', ui.plPickerSearch, 'data-pl-rm');
   });
   $('#btnStartPlaylistConfirm')?.addEventListener('click', async () => {
     if (!ui.selectedPlItems.length) return toast('请至少选择一条内容', 'err');
@@ -1394,7 +1520,66 @@ function bindEvents() {
     }
   });
 
-  // Continuous playback policy
+  // Schedule search & filter
+  $('#scheduleSearch')?.addEventListener('input', (e) => {
+    ui.scheduleSearch = e.target.value;
+    renderSchedules();
+  });
+  $('#scheduleFilters')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.chip[data-sch-filter]');
+    if (!btn) return;
+    ui.scheduleFilter = btn.dataset.schFilter;
+    renderSchedules();
+  });
+
+  // Continuous playback policy & searchable idle rotation list
+  $('#cfgAutoResume')?.addEventListener('change', () => { ui.idleDirty = true; });
+  $('#cfgIdleRandomFav')?.addEventListener('change', () => { ui.idleDirty = true; });
+  $('#idleSearchInput')?.addEventListener('input', (e) => {
+    ui.idleSearch = e.target.value;
+    renderIdlePicker();
+  });
+  $('#idleSelectedOrder')?.addEventListener('click', (e) => {
+    const rmBtn = e.target.closest('[data-idle-rm]');
+    if (rmBtn) {
+      ui.idleDirty = true;
+      ui.selectedIdleItems.splice(Number(rmBtn.dataset.idleRm), 1);
+      renderIdlePicker();
+      return;
+    }
+    const btn = e.target.closest('[data-idle-ord]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.idx);
+    const swap = btn.dataset.idleOrd === 'up' ? idx - 1 : idx + 1;
+    if (swap < 0 || swap >= ui.selectedIdleItems.length) return;
+    ui.idleDirty = true;
+    [ui.selectedIdleItems[idx], ui.selectedIdleItems[swap]] = [ui.selectedIdleItems[swap], ui.selectedIdleItems[idx]];
+    renderIdlePicker();
+  });
+  $('#idleItemPicker')?.addEventListener('change', (e) => {
+    const id = e.target.dataset.idlePick;
+    if (!id) return;
+    ui.idleDirty = true;
+    if (e.target.checked) {
+      if (!ui.selectedIdleItems.includes(id)) ui.selectedIdleItems.push(id);
+    } else {
+      ui.selectedIdleItems = ui.selectedIdleItems.filter((x) => x !== id);
+    }
+    renderIdlePicker();
+  });
+  $('#btnPlayIdleNow')?.addEventListener('click', async () => {
+    if (!ui.selectedIdleItems.length) return toast('请先选择空闲轮流播放的视频', 'err');
+    try {
+      await api('/api/playback/start', {
+        method: 'POST',
+        body: JSON.stringify({ itemIds: ui.selectedIdleItems, repeat: true }),
+      });
+      setTab('playing');
+      toast(`已开始轮播 ${ui.selectedIdleItems.length} 项`, 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
   $('#btnSaveContinuous')?.addEventListener('click', async () => {
     try {
       await api('/api/config', {
@@ -1402,9 +1587,11 @@ function bindEvents() {
         body: JSON.stringify({
           auto_resume: $('#cfgAutoResume').checked,
           idle_random_favorite: $('#cfgIdleRandomFav').checked,
-          idle_content_id: $('#cfgIdleContentId').value,
+          idle_content_ids: ui.selectedIdleItems,
+          idle_content_id: ui.selectedIdleItems[0] || '',
         }),
       });
+      ui.idleDirty = false;
       toast('已保存连续播放策略', 'ok');
     } catch (err) {
       toast(err.message, 'err');
@@ -1468,6 +1655,13 @@ function bindEvents() {
     if (btn) { ui.filter = btn.dataset.filter; renderLibrary(); }
   });
 
+  $('#libraryGrid').addEventListener('input', (e) => {
+    const inp = e.target.closest('.dir-search[data-dir-id]');
+    if (!inp) return;
+    ui.dirSearch.set(inp.dataset.dirId, inp.value);
+    renderLibrary();
+  });
+
   $('#libraryGrid').addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
@@ -1478,7 +1672,10 @@ function bindEvents() {
         toast('已开始播放', 'ok');
       } else if (action === 'play-ep') {
         await api('/api/playback/start', { method: 'POST', body: JSON.stringify({ itemId: id, episodeId: btn.dataset.ep }) });
-        toast('已开始播放分集', 'ok');
+        toast('已开始连播该目录', 'ok');
+      } else if (action === 'dir-more') {
+        ui.dirLimit.set(id, Number(ui.dirLimit.get(id) || 120) + 120);
+        renderLibrary();
       } else if (action === 'fav') {
         await api(`/api/library/${encodeURIComponent(id)}/favorite`, { method: 'POST' });
       } else if (action === 'expand') {
@@ -1522,21 +1719,39 @@ function bindEvents() {
     ui.selectedDays.has(d) ? ui.selectedDays.delete(d) : ui.selectedDays.add(d);
     renderSchDays();
   });
+  $('#btnSchTemp')?.addEventListener('click', () => {
+    ui.selectedDays.clear();
+    renderSchDays();
+  });
+  $('#btnSchDaily')?.addEventListener('click', () => {
+    ui.selectedDays = new Set([1, 2, 3, 4, 5, 6, 7]);
+    renderSchDays();
+  });
+  $('#schPickerSearch')?.addEventListener('input', (e) => {
+    ui.schPickerSearch = e.target.value;
+    renderOrderPicker('#schSelectedOrder', '#schItemPicker', ui.selectedSchItems, 'data-ord', 'data-pick-id', ui.schPickerSearch, 'data-sch-rm');
+  });
   $('#schSelectedOrder')?.addEventListener('click', (e) => {
+    const rmBtn = e.target.closest('[data-sch-rm]');
+    if (rmBtn) {
+      ui.selectedSchItems.splice(Number(rmBtn.dataset.schRm), 1);
+      renderOrderPicker('#schSelectedOrder', '#schItemPicker', ui.selectedSchItems, 'data-ord', 'data-pick-id', ui.schPickerSearch, 'data-sch-rm');
+      return;
+    }
     const btn = e.target.closest('[data-ord]');
     if (!btn) return;
     const idx = Number(btn.dataset.idx);
     const swap = btn.dataset.ord === 'up' ? idx - 1 : idx + 1;
     if (swap < 0 || swap >= ui.selectedSchItems.length) return;
     [ui.selectedSchItems[idx], ui.selectedSchItems[swap]] = [ui.selectedSchItems[swap], ui.selectedSchItems[idx]];
-    renderOrderPicker('#schSelectedOrder', '#schItemPicker', ui.selectedSchItems, 'data-ord', 'data-pick-id');
+    renderOrderPicker('#schSelectedOrder', '#schItemPicker', ui.selectedSchItems, 'data-ord', 'data-pick-id', ui.schPickerSearch, 'data-sch-rm');
   });
   $('#schItemPicker').addEventListener('change', (e) => {
     const id = e.target.dataset.pickId;
     if (!id) return;
     if (e.target.checked) { if (!ui.selectedSchItems.includes(id)) ui.selectedSchItems.push(id); }
     else ui.selectedSchItems = ui.selectedSchItems.filter((x) => x !== id);
-    renderOrderPicker('#schSelectedOrder', '#schItemPicker', ui.selectedSchItems, 'data-ord', 'data-pick-id');
+    renderOrderPicker('#schSelectedOrder', '#schItemPicker', ui.selectedSchItems, 'data-ord', 'data-pick-id', ui.schPickerSearch, 'data-sch-rm');
   });
   $('#scheduleForm').addEventListener('submit', async (e) => {
     e.preventDefault();

@@ -331,6 +331,8 @@ export function isAllowedCoverHost(hostname) {
   return (
     h === 'hdslb.com' ||
     h.endsWith('.hdslb.com') ||
+    h === 'biliimg.com' ||
+    h.endsWith('.biliimg.com') ||
     h === 'bilivideo.com' ||
     h.endsWith('.bilivideo.com') ||
     h === 'ytimg.com' ||
@@ -558,6 +560,54 @@ export class BiliClient {
           durationMs: Number(p.duration || 0) * 1000,
         }))
       : [];
+    let ugcSeason = null;
+    if (d.ugc_season && Array.isArray(d.ugc_season.sections)) {
+      const seasonEpisodes = [];
+      for (const sec of d.ugc_season.sections) {
+        const secTitle = sec?.title || '';
+        for (const ep of sec?.episodes || []) {
+          if (!ep?.bvid) continue;
+          const epCover = normalizeCoverUrl(ep.arc?.pic || d.pic || '');
+          const epPages = Array.isArray(ep.pages) && ep.pages.length > 0 ? ep.pages : [];
+          if (epPages.length > 1) {
+            epPages.forEach((p, idx) => {
+              const pNum = Number(p.page || idx + 1);
+              const pCid = Number(p.cid || ep.cid || 0);
+              const baseTitle = ep.title || ep.arc?.title || ep.bvid;
+              seasonEpisodes.push({
+                bvid: ep.bvid,
+                cid: pCid,
+                page: pNum,
+                title: p.part ? `${baseTitle} · P${pNum} ${p.part}` : `${baseTitle} · P${pNum}`,
+                cover: epCover,
+                durationMs: Number(p.duration || 0) * 1000,
+                sectionTitle: secTitle,
+              });
+            });
+          } else {
+            seasonEpisodes.push({
+              bvid: ep.bvid,
+              cid: Number(ep.cid || ep.page?.cid || epPages[0]?.cid || 0),
+              page: 1,
+              title: ep.title || ep.arc?.title || ep.bvid,
+              cover: epCover,
+              durationMs: Number(ep.arc?.duration || ep.page?.duration || epPages[0]?.duration || 0) * 1000,
+              sectionTitle: secTitle,
+            });
+          }
+        }
+      }
+      if (seasonEpisodes.length > 0) {
+        ugcSeason = {
+          id: Number(d.ugc_season.id || 0),
+          mid: Number(d.ugc_season.mid || d.owner?.mid || 0),
+          title: d.ugc_season.title || d.title || bvid,
+          cover: normalizeCoverUrl(d.ugc_season.cover || seasonEpisodes[0]?.cover || d.pic || ''),
+          epCount: Number(d.ugc_season.ep_count || seasonEpisodes.length),
+          episodes: seasonEpisodes,
+        };
+      }
+    }
     return {
       bvid: d.bvid || bvid,
       aid: Number(d.aid || 0),
@@ -568,6 +618,7 @@ export class BiliClient {
       cover: normalizeCoverUrl(d.pic || ''),
       durationMs: Number(d.duration || 0) * 1000,
       pages,
+      ugcSeason,
     };
   }
 

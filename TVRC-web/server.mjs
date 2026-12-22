@@ -649,10 +649,16 @@ async function handleApi(req, res, urlObj) {
     if (store.state.library.length === before) {
       return sendJson(res, 404, { ok: false, error: '条目不存在' });
     }
-    // Sync schedules referencing deleted item
+    // Sync schedules & idle rotation list referencing deleted item
     for (const s of store.state.schedules) {
       if (Array.isArray(s.itemIds)) s.itemIds = s.itemIds.filter((x) => x !== id);
       if (s.itemId === id) s.itemId = (s.itemIds || [])[0] || '';
+    }
+    if (Array.isArray(store.state.config.idle_content_ids)) {
+      store.state.config.idle_content_ids = store.state.config.idle_content_ids.filter((x) => x !== id);
+    }
+    if (store.state.config.idle_content_id === id) {
+      store.state.config.idle_content_id = (store.state.config.idle_content_ids || [])[0] || '';
     }
     store.save();
     store.addRecord('library', `已删除条目 ${id}`);
@@ -664,6 +670,7 @@ async function handleApi(req, res, urlObj) {
   if (p === '/api/playback/start' && m === 'POST') {
     const body = await readJsonBody(req);
     let items = [];
+    let startIndex = Number(body.index || 0);
     if (Array.isArray(body.items) && body.items.length > 0) {
       items = body.items;
     } else if (Array.isArray(body.itemIds) && body.itemIds.length > 0) {
@@ -674,15 +681,20 @@ async function handleApi(req, res, urlObj) {
       const parent = store.state.library.find((x) => x.id === body.itemId);
       if (parent) {
         if (body.episodeId && Array.isArray(parent.episodes)) {
-          const ep = parent.episodes.find((e) => e.id === body.episodeId);
-          items = ep ? [{ ...ep, parentId: parent.id, title: `${parent.title} · ${ep.title}` }] : [parent];
+          const epIdx = parent.episodes.findIndex((e) => e.id === body.episodeId);
+          if (epIdx >= 0) {
+            items = [parent];
+            startIndex = epIdx;
+          } else {
+            items = [parent];
+          }
         } else {
           items = [parent];
         }
       }
     }
     const resPlay = await engine.startItems(items, {
-      index: Number(body.index || 0),
+      index: startIndex,
       repeat: Boolean(body.repeat),
       startFromZero: Boolean(body.startFromZero),
       trigger: 'manual',
@@ -930,10 +942,33 @@ async function handleApi(req, res, urlObj) {
         typeof body.auto_resume === 'boolean'
           ? body.auto_resume
           : store.state.config.auto_resume !== false,
-      idle_content_id:
-        body.idle_content_id !== undefined
-          ? String(body.idle_content_id || '').trim()
-          : store.state.config.idle_content_id || '',
+      idle_content_ids: (() => {
+        if (body.idle_content_ids !== undefined) {
+          const arr = Array.isArray(body.idle_content_ids) ? body.idle_content_ids : [];
+          return [...new Set(arr.map((x) => String(x || '').trim()).filter(Boolean))];
+        }
+        if (body.idle_content_id !== undefined) {
+          const one = String(body.idle_content_id || '').trim();
+          return one ? [one] : [];
+        }
+        if (Array.isArray(store.state.config.idle_content_ids) && store.state.config.idle_content_ids.length > 0) {
+          return [...new Set(store.state.config.idle_content_ids.map((x) => String(x || '').trim()).filter(Boolean))];
+        }
+        return store.state.config.idle_content_id ? [String(store.state.config.idle_content_id).trim()] : [];
+      })(),
+      idle_content_id: (() => {
+        if (body.idle_content_ids !== undefined) {
+          const arr = Array.isArray(body.idle_content_ids) ? body.idle_content_ids : [];
+          const first = arr.map((x) => String(x || '').trim()).find(Boolean);
+          return first || '';
+        }
+        if (body.idle_content_id !== undefined) {
+          return String(body.idle_content_id || '').trim();
+        }
+        return (Array.isArray(store.state.config.idle_content_ids) && store.state.config.idle_content_ids[0])
+          || store.state.config.idle_content_id
+          || '';
+      })(),
       idle_random_favorite:
         typeof body.idle_random_favorite === 'boolean'
           ? body.idle_random_favorite

@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261222o" />
+  <link rel="stylesheet" href="/styles.css?v=20261222p" />
 </head>
 <body>
   <div id="authGate" class="auth-gate hidden" role="dialog" aria-modal="true">
@@ -268,6 +268,18 @@
 
         <!-- TAB: Schedule -->
         <section class="tab-panel" id="tab-schedule">
+          <div class="toolbar schedule-toolbar">
+            <div class="search-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+              <input id="scheduleSearch" type="search" placeholder="搜索节目单、内容或时间" />
+            </div>
+            <div class="chip-group" id="scheduleFilters" role="tablist">
+              <button class="chip active" data-sch-filter="全部" type="button">全部</button>
+              <button class="chip" data-sch-filter="已开启" type="button">已开启</button>
+              <button class="chip" data-sch-filter="已关闭" type="button">已关闭</button>
+              <button class="chip" data-sch-filter="临时" type="button">临时</button>
+            </div>
+          </div>
           <div class="section-actions">
             <button class="btn btn-ghost btn-sm" id="btnStartPlaylist" type="button">顺序播放</button>
             <button class="btn btn-secondary btn-sm" id="btnPlayFavorites" type="button">连播收藏</button>
@@ -275,8 +287,8 @@
           </div>
           <div id="scheduleList" class="stack-list"></div>
 
-          <details class="debug-drawer mt-20">
-            <summary>连续播放与空闲策略</summary>
+          <details class="debug-drawer mt-20" id="continuousDrawer">
+            <summary><span id="continuousSummary">连续播放与空闲策略</span></summary>
             <div class="drawer-body">
               <label class="switch-field" style="margin-top:0">
                 <span>自动续播未播放完的视频</span>
@@ -286,13 +298,20 @@
                 <span>空闲时随机播放收藏</span>
                 <input id="cfgIdleRandomFav" type="checkbox" class="switch" />
               </label>
-              <label class="field mt-10">
-                <span>空闲默认播放内容（非手动停止时循环）</span>
-                <select id="cfgIdleContentId">
-                  <option value="">关闭</option>
-                </select>
-              </label>
+              <div class="field mt-10">
+                <div class="field-head">
+                  <span>指定视频空闲轮流播放（非手动停止时按顺序循环）</span>
+                  <span class="badge badge-subtle" id="idleSelectedCount">已选 0 项</span>
+                </div>
+                <div id="idleSelectedOrder" class="order-list hidden"></div>
+                <div class="search-box picker-search">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+                  <input id="idleSearchInput" type="search" placeholder="搜索视频、合集或直播间..." />
+                </div>
+                <div id="idleItemPicker" class="picker-list"></div>
+              </div>
               <div class="btn-row mt-10" style="justify-content:flex-end">
+                <button class="btn btn-sm btn-ghost" id="btnPlayIdleNow" type="button">立即轮播</button>
                 <button class="btn btn-sm btn-secondary" id="btnSaveContinuous" type="button">保存策略</button>
               </div>
             </div>
@@ -577,6 +596,10 @@
         <div class="field">
           <span>已选顺序</span>
           <div id="plSelectedOrder" class="order-list hidden"></div>
+          <div class="search-box picker-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input id="plPickerSearch" type="search" placeholder="搜索视频、合集或直播间..." />
+          </div>
           <div id="plItemPicker" class="picker-list"></div>
         </div>
         <label class="switch-field mt-10" style="margin-top:10px">
@@ -617,7 +640,13 @@
           </label>
         </div>
         <div class="field mt-10">
-          <span id="schDaysHint">重复：仅一次</span>
+          <div class="field-head">
+            <span id="schDaysHint">类型：临时（执行一次后自动关闭）</span>
+            <div class="chip-group">
+              <button type="button" class="chip sm active" id="btnSchTemp">临时</button>
+              <button type="button" class="chip sm" id="btnSchDaily">每天</button>
+            </div>
+          </div>
           <div class="weekday-pills" id="schDays">
             <button type="button" class="day-pill" data-day="1">一</button>
             <button type="button" class="day-pill" data-day="2">二</button>
@@ -631,6 +660,10 @@
         <div class="field mt-10">
           <span>内容</span>
           <div id="schSelectedOrder" class="order-list hidden"></div>
+          <div class="search-box picker-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input id="schPickerSearch" type="search" placeholder="搜索视频、合集或直播间..." />
+          </div>
           <div id="schItemPicker" class="picker-list"></div>
         </div>
         <div class="modal-foot">
@@ -713,6 +746,6 @@
   </div>
 
   <div id="toastStack" class="toast-stack" aria-live="polite"></div>
-  <script type="module" src="/app.js?v=20261222r"></script>
+  <script type="module" src="/app.js?v=20261222s"></script>
 </body>
 </html>

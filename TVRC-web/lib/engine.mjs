@@ -138,7 +138,10 @@ export class TvrcEngine {
     this.videoRecovery = {
       requestId: -1,
       bvid: '',
+      activeId: '',
       observedPositionMs: 0,
+      observedDurationMs: 0,
+      observedNearEnd: false,
       stoppedSamples: 0,
       retries: 0,
       nextCheckMs: 0,
@@ -444,28 +447,40 @@ export class TvrcEngine {
       else if (session?.state === 1) statusText = '播放器已停止';
       else if (this.playback.state === 'PLAYING') statusText = '已下发 · 未确认';
 
-      // Save resume position for videos & track observed position for VideoRelayRecovery
-      if (session?.positionMs != null && this.playback.current && this.playback.current.kind === 'VIDEO') {
-        if (session.positionMs > 0) {
-          this.videoRecovery.observedPositionMs = session.positionMs;
+      // Save resume position for videos & track observed position for VideoRelayRecovery / auto-advance
+      if (this.playback.current && this.playback.current.kind === 'VIDEO') {
+        const curDur = session?.durationMs || this.playback.current.durationMs || 0;
+        if (curDur > (this.videoRecovery.observedDurationMs || 0)) {
+          this.videoRecovery.observedDurationMs = curDur;
         }
-        const key = resumeKey(this.playback.current);
-        if (key) {
-          const durationMs = session.durationMs || this.playback.current.durationMs || 0;
-          const nearEnd = durationMs > 0 && durationMs - session.positionMs < 10000;
+        if (session?.positionMs != null) {
+          if (session.positionMs > 0) {
+            this.videoRecovery.observedPositionMs = session.positionMs;
+          }
+          const durationMs = this.videoRecovery.observedDurationMs || curDur;
+          const nearEnd =
+            durationMs > 0 &&
+            (durationMs - session.positionMs <= 15000 || session.positionMs >= durationMs * 0.95);
           if (nearEnd) {
-            delete this.store.state.resumeMap[key];
-            this.store.save();
-          } else if (session.positionMs > 5000) {
-            this.store.state.resumeMap[key] = {
-              positionMs: session.positionMs,
-              durationMs,
-              updatedAt: Date.now(),
-              title: this.playback.current.title || '',
-            };
-            if (Date.now() - this._lastResumePersistAt >= 15000) {
-              this._lastResumePersistAt = Date.now();
+            this.videoRecovery.observedNearEnd = true;
+          }
+          const key = resumeKey(this.playback.current);
+          if (key) {
+            const shouldClearResume = durationMs > 0 && durationMs - session.positionMs < 10000;
+            if (shouldClearResume) {
+              delete this.store.state.resumeMap[key];
               this.store.save();
+            } else if (session.positionMs > 5000) {
+              this.store.state.resumeMap[key] = {
+                positionMs: session.positionMs,
+                durationMs,
+                updatedAt: Date.now(),
+                title: this.playback.current.title || '',
+              };
+              if (Date.now() - this._lastResumePersistAt >= 15000) {
+                this._lastResumePersistAt = Date.now();
+                this.store.save();
+              }
             }
           }
         }
@@ -803,13 +818,16 @@ export class TvrcEngine {
     const launchedAt = Date.now();
     if (target.kind === 'LIVE' && target.roomId) {
       this.activeLive = new LivePlaybackTracker(target.roomId, ticket, launchedAt);
-      this.videoRecovery = { requestId: -1, bvid: '', observedPositionMs: 0, stoppedSamples: 0, retries: 0, nextCheckMs: 0 };
+      this.videoRecovery = { requestId: -1, bvid: '', activeId: '', observedPositionMs: 0, observedDurationMs: 0, observedNearEnd: false, stoppedSamples: 0, retries: 0, nextCheckMs: 0 };
     } else {
       this.activeLive = null;
       this.videoRecovery = {
         requestId: -1,
         bvid: target.bvid || '',
+        activeId: target.bvid || target.ytId || target.dyId || target.id || '',
         observedPositionMs: 0,
+        observedDurationMs: Number(target.durationMs || 0),
+        observedNearEnd: false,
         stoppedSamples: 0,
         retries: opts.trigger === 'video-recovery' ? this.videoRecovery.retries : 0,
         nextCheckMs: launchedAt + 15000,
@@ -849,7 +867,7 @@ export class TvrcEngine {
     });
     this.store.addRecord(
       'play',
-      `${opts.trigger === 'schedule' ? '定时起播' : opts.trigger === 'monitor' ? '开播抢播' : opts.trigger === 'recovery' ? '直播恢复' : opts.trigger === 'video-recovery' ? '点播断流恢复' : '开始播放'}：${target.title}${launch.demo ? '（演示模式）' : ''}`
+      `${opts.trigger === 'schedule' ? '定时起播' : opts.trigger === 'monitor' ? '开播抢播' : opts.trigger === 'recovery' ? '直播恢复' : opts.trigger === 'video-recovery' ? '点播断流恢复' : opts.trigger === 'video-end' ? '播完自动连播' : opts.trigger === 'fallback' ? '空闲轮播' : '开始播放'}：${target.title}${launch.demo ? '（演示模式）' : ''}`
     );
     return { ok: true, playback: this.playback };
   }
@@ -857,7 +875,7 @@ export class TvrcEngine {
   async stopPlayback(reason = 'USER_STOP') {
     const stopTicket = this.requestGate.next();
     this.activeLive = null;
-    this.videoRecovery = { requestId: -1, bvid: '', observedPositionMs: 0, stoppedSamples: 0, retries: 0, nextCheckMs: 0 };
+    this.videoRecovery = { requestId: -1, bvid: '', activeId: '', observedPositionMs: 0, observedDurationMs: 0, observedNearEnd: false, stoppedSamples: 0, retries: 0, nextCheckMs: 0 };
     const isUserStop = reason === 'USER_STOP';
     this._setPlayback({
       state: 'IDLE',
@@ -886,7 +904,7 @@ export class TvrcEngine {
     }
     let nextIdx = this.playback.index + delta;
     if (nextIdx >= q.length) {
-      if (this.playback.repeat || q.length > 1) {
+      if (this.playback.repeat || (trigger !== 'video-end' && q.length > 1)) {
         nextIdx = 0;
       } else {
         return this.stopPlayback('QUEUE_END');
@@ -894,15 +912,17 @@ export class TvrcEngine {
     }
     if (nextIdx < 0) nextIdx = q.length - 1;
     const prev = this.playback.current;
+    const sameItem = nextIdx === this.playback.index;
     this._setPlayback({ state: 'SWITCHING', sinceMs: Date.now() });
     const res = await this.startItems(q, {
       index: nextIdx,
       repeat: this.playback.repeat,
+      startFromZero: trigger === 'video-end' && sameItem,
       trigger,
       preflight: true,
     });
     if (res.ok && prev) {
-      this.store.addRecord('switch', `切换：${prev.title} → ${q[nextIdx].title}`);
+      this.store.addRecord('switch', `${trigger === 'video-end' ? '播完切下一集' : '切换'}：${prev.title} → ${q[nextIdx].title}`);
     }
     return res;
   }
@@ -1015,37 +1035,74 @@ export class TvrcEngine {
           results.push({ ok: true, updated, input: entry, title: item.title, kind: 'LIVE', id: item.id });
         } else if (s.type === 'video') {
           const view = await this.bili.getVideoView(s.bvid);
-          const isMulti = view.pages.length > 1;
-          const episodes = isMulti
-            ? view.pages.map((p) => ({
-                id: `${view.bvid}:${p.cid}`,
-                kind: 'VIDEO',
-                title: `P${p.page} ${p.title}`,
-                subtitle: `${Math.round(p.durationMs / 1000)}s`,
-                bvid: view.bvid,
-                cid: p.cid,
-                durationMs: p.durationMs,
-                sourceUrl: `https://www.bilibili.com/video/${view.bvid}?p=${p.page}`,
-                cover: view.cover,
-              }))
-            : [];
-          const { item, updated } = this.store.upsertLibraryItem({
-            id: `video-${view.bvid}`,
-            kind: isMulti ? 'SERIES' : 'VIDEO',
-            title: view.title,
-            subtitle: view.ownerName
-              ? `${view.ownerName}${isMulti ? ` · 共 ${view.pages.length} P` : ''}`
-              : view.bvid,
-            bvid: view.bvid,
-            cid: view.cid,
-            bvids: isMulti ? view.pages.map(() => view.bvid) : [],
-            episodes,
-            durationMs: view.durationMs,
-            cover: view.cover,
-            sourceUrl: `https://www.bilibili.com/video/${view.bvid}`,
-          });
-          importedItems.push(item);
-          results.push({ ok: true, updated, input: entry, title: item.title, kind: item.kind, id: item.id });
+          const hasSeason = view.ugcSeason && Array.isArray(view.ugcSeason.episodes) && view.ugcSeason.episodes.length > 1;
+          if (hasSeason) {
+            const sn = view.ugcSeason;
+            const episodes = sn.episodes.map((e, idx) => ({
+              id: `${e.bvid}:${e.cid || e.page || idx}`,
+              kind: 'VIDEO',
+              title: e.title || `第 ${idx + 1} 集`,
+              subtitle: e.durationMs > 0 ? `${Math.round(e.durationMs / 1000)}s` : e.bvid,
+              bvid: e.bvid,
+              cid: e.cid || null,
+              durationMs: e.durationMs || 0,
+              cover: e.cover || sn.cover || view.cover,
+              sourceUrl: `https://www.bilibili.com/video/${e.bvid}${e.page > 1 ? `?p=${e.page}` : ''}`,
+            }));
+            const initialIndex = Math.max(
+              0,
+              episodes.findIndex((e) => e.bvid === view.bvid && (s.page <= 1 || e.sourceUrl.endsWith(`?p=${s.page}`)))
+            );
+            const { item, updated } = this.store.upsertLibraryItem({
+              id: `season-${sn.mid || 0}-${sn.id || view.bvid}`,
+              kind: 'SERIES',
+              title: sn.title,
+              subtitle: `${view.ownerName ? `${view.ownerName} · ` : ''}合集 · 共 ${episodes.length} 集`,
+              mid: sn.mid || null,
+              listId: sn.id || null,
+              bvid: view.bvid,
+              cid: view.cid,
+              bvids: episodes.map((e) => e.bvid),
+              episodes,
+              cover: sn.cover || view.cover,
+              sourceUrl: `https://www.bilibili.com/video/${view.bvid}`,
+            });
+            importedItems.push(item);
+            results.push({ ok: true, updated, input: entry, title: item.title, kind: 'SERIES', id: item.id, episodeCount: episodes.length, initialIndex });
+          } else {
+            const isMulti = view.pages.length > 1;
+            const episodes = isMulti
+              ? view.pages.map((p) => ({
+                  id: `${view.bvid}:${p.cid}`,
+                  kind: 'VIDEO',
+                  title: `P${p.page} ${p.title}`,
+                  subtitle: `${Math.round(p.durationMs / 1000)}s`,
+                  bvid: view.bvid,
+                  cid: p.cid,
+                  durationMs: p.durationMs,
+                  sourceUrl: `https://www.bilibili.com/video/${view.bvid}?p=${p.page}`,
+                  cover: view.cover,
+                }))
+              : [];
+            const initialIndex = isMulti ? Math.max(0, Math.min(s.page - 1, episodes.length - 1)) : 0;
+            const { item, updated } = this.store.upsertLibraryItem({
+              id: `video-${view.bvid}`,
+              kind: isMulti ? 'SERIES' : 'VIDEO',
+              title: view.title,
+              subtitle: view.ownerName
+                ? `${view.ownerName}${isMulti ? ` · 共 ${view.pages.length} P` : ''}`
+                : `${view.bvid}${isMulti ? ` · 共 ${view.pages.length} P` : ''}`,
+              bvid: view.bvid,
+              cid: view.cid,
+              bvids: isMulti ? view.pages.map(() => view.bvid) : [],
+              episodes,
+              durationMs: view.durationMs,
+              cover: view.cover,
+              sourceUrl: `https://www.bilibili.com/video/${view.bvid}`,
+            });
+            importedItems.push(item);
+            results.push({ ok: true, updated, input: entry, title: item.title, kind: item.kind, id: item.id, episodeCount: episodes.length, initialIndex });
+          }
         } else if (s.type === 'season' || s.type === 'series' || s.type === 'medialist') {
           const data =
             s.type === 'season'
@@ -1357,13 +1414,46 @@ export class TvrcEngine {
     });
   }
 
+  _shouldAdvanceOnVideoEnd(nowMs = Date.now()) {
+    const cfg = this.store.state.config;
+    if (cfg.control_mode !== 'adb' || !this.adbStatus.authorized) return false;
+    if (this.playback.state !== 'PLAYING' || this.playback.userStopped) return false;
+    const cur = this.playback.current;
+    if (!cur || cur.kind !== 'VIDEO') return false;
+    if (this.playback.queue.length <= 1 && !this.playback.repeat) return false;
+    const startedAt = Number(this.playback.startedAtMs || 0);
+    if (startedAt <= 0 || nowMs - startedAt < 8000) return false;
+    if (!this.tvProbe?.at || this.tvProbe.at < startedAt) return false;
+
+    const vr = this.videoRecovery;
+    const durMs = Number(vr.observedDurationMs || cur.durationMs || 0);
+    const nearEnd =
+      Boolean(vr.observedNearEnd) ||
+      (durMs > 0 &&
+        vr.observedPositionMs > 0 &&
+        (durMs - vr.observedPositionMs <= 15000 || vr.observedPositionMs >= durMs * 0.95));
+    const shortCompleted = durMs > 0 && durMs <= 20000 && nowMs - startedAt >= durMs + 2000;
+
+    const exited = this.tvProbe.mpvAlive === false;
+    const stopped = this.tvProbe.session?.state === 1;
+    const pausedAtEnd =
+      this.tvProbe.session?.state === 2 &&
+      this.tvProbe.session?.positionMs != null &&
+      durMs > 0 &&
+      durMs - this.tvProbe.session.positionMs <= 5000;
+
+    return Boolean((nearEnd && (exited || stopped || pausedAtEnd)) || (shortCompleted && (exited || stopped)));
+  }
+
   _onTick() {
     const now = new Date();
     const nowMs = now.getTime();
     const cfg = this.store.state.config;
 
-    // 1. Auto-switch check
+    // 1. Auto-switch check (LIVE rotation on timer, or demo mode; never cut off real VODs mid-video)
+    const isLiveOrDemo = this.playback.current?.kind === 'LIVE' || cfg.control_mode !== 'adb';
     if (
+      isLiveOrDemo &&
       this.playback.state === 'PLAYING' &&
       this.playback.queue.length > 1 &&
       this.playback.nextSwitchAtMs > 0 &&
@@ -1456,12 +1546,25 @@ export class TvrcEngine {
       }
     }
 
+    // 6a. Auto-advance VOD queue when current video finishes playing (before crash recovery!)
+    if (this._shouldAdvanceOnVideoEnd(nowMs)) {
+      const cur = this.playback.current;
+      const key = resumeKey(cur);
+      if (key && this.store.state.resumeMap?.[key]) {
+        delete this.store.state.resumeMap[key];
+        this.store.save();
+      }
+      this.switchStep(1, 'video-end').catch(() => {});
+      return;
+    }
+
     // 6b. Bounded VOD disconnect recovery (VideoRelayRecovery: 2 confirms, max 3 retries)
     if (
       cfg.control_mode === 'adb' &&
       this.adbStatus.authorized &&
       this.playback.state === 'PLAYING' &&
       this.playback.current?.kind === 'VIDEO' &&
+      !this.videoRecovery.observedNearEnd &&
       nowMs >= (this.videoRecovery.nextCheckMs || 0)
     ) {
       const vr = this.videoRecovery;
@@ -1493,22 +1596,31 @@ export class TvrcEngine {
     }
 
     // 7. Idle fallback playback (only when not manually stopped and configured)
+    const idleIds =
+      Array.isArray(cfg.idle_content_ids) && cfg.idle_content_ids.length > 0
+        ? cfg.idle_content_ids
+        : cfg.idle_content_id
+          ? [cfg.idle_content_id]
+          : [];
+    const hasIdleList = idleIds.length > 0;
     if (
       this.playback.state === 'IDLE' &&
       !this.playback.userStopped &&
-      (cfg.idle_random_favorite || cfg.idle_content_id) &&
+      (hasIdleList || cfg.idle_random_favorite) &&
       nowMs - this._lastIdleFallbackAt >= 60000
     ) {
       this._lastIdleFallbackAt = nowMs;
-      if (cfg.idle_random_favorite) {
-        this.playRandomFavorite().catch(() => {});
-      } else if (cfg.idle_content_id) {
-        const fallback = this.store.state.library.find(
-          (i) => i.id === cfg.idle_content_id && !isWebPageItem(i)
-        );
-        if (fallback) {
-          this.startItems([fallback], { trigger: 'fallback', repeat: true }).catch(() => {});
+      if (hasIdleList) {
+        const idleItems = idleIds
+          .map((id) => this.store.state.library.find((i) => i.id === id && !isWebPageItem(i)))
+          .filter(Boolean);
+        if (idleItems.length > 0) {
+          this.startItems(idleItems, { trigger: 'fallback', repeat: true }).catch(() => {});
+        } else if (cfg.idle_random_favorite) {
+          this.playRandomFavorite().catch(() => {});
         }
+      } else if (cfg.idle_random_favorite) {
+        this.playRandomFavorite().catch(() => {});
       }
     }
   }

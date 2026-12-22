@@ -160,6 +160,7 @@ test('signWbiParams, parseWbiKeys, parseDurationTextMs, and normalizeCoverUrl ma
 test('isAllowedCoverHost prevents SSRF bypasses', () => {
   assert.equal(isAllowedCoverHost('i0.hdslb.com'), true);
   assert.equal(isAllowedCoverHost('hdslb.com'), true);
+  assert.equal(isAllowedCoverHost('archive.biliimg.com'), true);
   assert.equal(isAllowedCoverHost('upos-sz-mirror.bilivideo.com'), true);
   assert.equal(isAllowedCoverHost('evil-hdslb.com'), false);
   assert.equal(isAllowedCoverHost('hdslb.com.evil.com'), false);
@@ -351,6 +352,76 @@ test('BiliClient caches anchor names, prefers http_stream/flv/avc, validates FLV
     assert.equal(legacyRes.items[0].bvid, 'BV1yy411c7mE');
     assert.equal(legacyRes.items[0].durationMs, 3605000);
     assert.equal(legacyRes.items[0].cover, 'https://i0.hdslb.com/l.jpg');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('BiliClient.getVideoView parses ugc_season collections including multi-page episodes', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/x/web-interface/view')) {
+      return makeJsonResponse({
+        code: 0,
+        data: {
+          bvid: 'BV1season001',
+          aid: 100,
+          cid: 1001,
+          title: '第一首',
+          owner: { mid: 23191782, name: '未明子' },
+          pic: 'http://i0.hdslb.com/p1.jpg',
+          duration: 200,
+          pages: [{ page: 1, cid: 1001, part: '第一首', duration: 200 }],
+          ugc_season: {
+            id: 1061567,
+            mid: 23191782,
+            title: '测试合集',
+            cover: 'https://archive.biliimg.com/bfs/archive/season.jpg',
+            ep_count: 2,
+            sections: [
+              {
+                title: '正片',
+                episodes: [
+                  {
+                    bvid: 'BV1season001',
+                    cid: 1001,
+                    title: '第一首',
+                    arc: { pic: 'http://i0.hdslb.com/ep1.jpg', duration: 200 },
+                    page: { cid: 1001, page: 1, part: '第一首', duration: 200 },
+                    pages: [{ cid: 1001, page: 1, part: '第一首', duration: 200 }],
+                  },
+                  {
+                    bvid: 'BV1season002',
+                    cid: 2001,
+                    title: '第二集多P',
+                    arc: { pic: '//i0.hdslb.com/ep2.jpg', duration: 300 },
+                    pages: [
+                      { cid: 2001, page: 1, part: '上', duration: 120 },
+                      { cid: 2002, page: 2, part: '下', duration: 180 },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${u}`);
+  };
+  try {
+    const client = new BiliClient();
+    const view = await client.getVideoView('BV1season001');
+    assert.ok(view.ugcSeason);
+    assert.equal(view.ugcSeason.id, 1061567);
+    assert.equal(view.ugcSeason.title, '测试合集');
+    assert.equal(view.ugcSeason.episodes.length, 3);
+    assert.equal(view.ugcSeason.episodes[0].bvid, 'BV1season001');
+    assert.equal(view.ugcSeason.episodes[0].cover, 'https://i0.hdslb.com/ep1.jpg');
+    assert.equal(view.ugcSeason.episodes[1].title, '第二集多P · P1 上');
+    assert.equal(view.ugcSeason.episodes[2].cid, 2002);
+    assert.equal(view.ugcSeason.episodes[2].page, 2);
   } finally {
     globalThis.fetch = originalFetch;
   }

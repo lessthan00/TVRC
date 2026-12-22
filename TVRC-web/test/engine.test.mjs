@@ -442,3 +442,107 @@ test('connectTv recovers offline transport via disconnect+reconnect and quotes a
     dummy.server.close();
   }
 });
+
+test('importBatch imports full Bilibili ugc_season collection and preserves initialIndex', async () => {
+  const dummy = await listenDummyTcp();
+  const { engine, cleanup } = setupEngine(dummy.addr, {
+    async getVideoView(bvid) {
+      return {
+        bvid,
+        aid: 1,
+        cid: 202,
+        title: '第二集',
+        ownerName: '测试UP',
+        desc: '',
+        cover: 'https://i0.hdslb.com/c.jpg',
+        durationMs: 180000,
+        pages: [{ page: 1, cid: 202, title: '第二集', durationMs: 180000 }],
+        ugcSeason: {
+          id: 999,
+          mid: 12345,
+          title: '完整测试合集',
+          cover: 'https://archive.biliimg.com/bfs/archive/s.jpg',
+          epCount: 2,
+          episodes: [
+            { bvid: 'BV1ep0000001', cid: 101, page: 1, title: '第一集', cover: 'https://i0.hdslb.com/1.jpg', durationMs: 120000 },
+            { bvid: 'BV1ep0000002', cid: 202, page: 1, title: '第二集', cover: 'https://i0.hdslb.com/2.jpg', durationMs: 180000 },
+          ],
+        },
+      };
+    },
+  });
+  try {
+    const res = await engine.importBatch('https://www.bilibili.com/video/BV1ep0000002');
+    assert.equal(res.ok, true);
+    assert.equal(res.items.length, 1);
+    assert.equal(res.items[0].id, 'season-12345-999');
+    assert.equal(res.items[0].kind, 'SERIES');
+    assert.equal(res.items[0].episodes.length, 2);
+    assert.equal(res.results[0].initialIndex, 1);
+  } finally {
+    cleanup();
+    dummy.server.close();
+  }
+});
+
+test('VOD auto-advances on video-end, skips mid-video switch_seconds cutoff, and idle_content_ids rotates multiple videos', async () => {
+  const dummy = await listenDummyTcp();
+  const { engine, store, cleanup } = setupEngine(dummy.addr);
+  try {
+    const v1 = { id: 'video-BV1one000001', kind: 'VIDEO', title: '视频1', bvid: 'BV1one000001', cid: 1, durationMs: 100000, sourceUrl: 'https://www.bilibili.com/video/BV1one000001' };
+    const v2 = { id: 'video-BV1two000002', kind: 'VIDEO', title: '视频2', bvid: 'BV1two000002', cid: 2, durationMs: 100000, sourceUrl: 'https://www.bilibili.com/video/BV1two000002' };
+    store.state.library = [v1, v2];
+    store.state.config.switch_seconds = 30;
+    engine.adbStatus = { connected: true, authorized: true, target: dummy.addr, detail: 'ok' };
+
+    await engine.startItems([v1, v2], { repeat: false, trigger: 'manual' });
+    assert.equal(engine.playback.index, 0);
+
+    // switch_seconds expiring must NOT cut off a real VIDEO mid-playback in adb mode
+    engine.playback.nextSwitchAtMs = Date.now() - 1000;
+    engine._onTick();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(engine.playback.index, 0);
+
+    // Simulate mpv reaching near end and exiting -> auto-advance to v2
+    const startedAt = Date.now() - 15000;
+    engine.playback.startedAtMs = startedAt;
+    engine.videoRecovery.observedPositionMs = 96000;
+    engine.videoRecovery.observedDurationMs = 100000;
+    engine.videoRecovery.observedNearEnd = true;
+    engine.tvProbe = { at: Date.now(), reachable: true, mpvAlive: false, session: null };
+    engine._onTick();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(engine.playback.state, 'PLAYING');
+    assert.equal(engine.playback.index, 1);
+    assert.equal(engine.playback.lastTrigger, 'video-end');
+
+    // Simulate v2 ending with repeat=false -> QUEUE_END stops cleanly (userStopped=false)
+    engine.playback.startedAtMs = Date.now() - 15000;
+    engine.videoRecovery.observedPositionMs = 98000;
+    engine.videoRecovery.observedDurationMs = 100000;
+    engine.videoRecovery.observedNearEnd = true;
+    engine.tvProbe = { at: Date.now(), reachable: true, mpvAlive: false, session: null };
+    engine._onTick();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(engine.playback.state, 'IDLE');
+    assert.equal(engine.playback.userStopped, false);
+
+    // Idle rotation with multiple specified videos starts queue with repeat=true
+    store.state.config.idle_content_ids = [v2.id, v1.id];
+    store.state.config.idle_content_id = v2.id;
+    engine._lastIdleFallbackAt = 0;
+    engine._onTick();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(engine.playback.state, 'PLAYING');
+    assert.equal(engine.playback.repeat, true);
+    assert.equal(engine.playback.lastTrigger, 'fallback');
+    assert.deepEqual(
+      engine.playback.queue.map((i) => i.id),
+      [v2.id, v1.id]
+    );
+  } finally {
+    cleanup();
+    dummy.server.close();
+  }
+});

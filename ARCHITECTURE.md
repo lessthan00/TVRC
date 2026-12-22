@@ -28,7 +28,7 @@
 │   │   ├── engine.mjs                 # 播放状态机、ADB 串行队列锁、shQuote、screencap 前缀剥离、offline 自动重连、节目单调度、监控抢播、重启续播、SSE
 │   │   └── tv_probe.mjs               # ps/pidof 存活防御、dumpsys media_session（含标题/进度）、前台应用、stripPngPrefix、多通道 /24 扫描、-print0 U 盘扫描与 tv-local:// 校验
 │   ├── public/                        # 【唯一前端源码】Web 与 Android 共用，禁止往 TVRC-andrive/app/src/ 复制
-│   │   ├── index.html                 # 单页壳（styles.css?v=20261222o, app.js?v=20261222r）
+│   │   ├── index.html                 # 单页壳（styles.css?v=20261222p, app.js?v=20261222s）
 │   │   ├── styles.css                 # 深色极简主题样式（强调色 #FB7299）
 │   │   ├── app.js                     # 纯原生 ES Module，SSE 驱动无整页闪烁
 │   │   ├── manifest.json              # PWA 安装清单
@@ -141,7 +141,7 @@ flowchart LR
 
 ## 5. 接手 AI 必须遵守的 UX 铁律
 
-1. **单一前端源码**：UI 只改 `TVRC-web/public/`，严禁往 `TVRC-andrive/app/src/` 复制第二份 HTML/CSS/JS。每次改 `app.js` 或 `styles.css` 必须同步递增 `index.html` 中的 `?v=...` 版本号（当前 `styles.css?v=20261222o`、`app.js?v=20261222r`）。
+1. **单一前端源码**：UI 只改 `TVRC-web/public/`，严禁往 `TVRC-andrive/app/src/` 复制第二份 HTML/CSS/JS。每次改 `app.js` 或 `styles.css` 必须同步递增 `index.html` 中的 `?v=...` 版本号（当前 `styles.css?v=20261222p`、`app.js?v=20261222s`）。
 2. **「功能完整，但简洁」**：保留全部实机功能（探测、看门狗、截图、扫描电视、U 盘视频、监控三开关、节目单排序、连播收藏、空闲停止），但不要把低频参数/长文案堆在主界面。
 3. **状态与设置位置已定案**：
    - 桌面端左侧栏导航为 `正在播放 / 内容库 / 节目单 / 监控`，状态小字放品牌名正下方，`设置` 放左下角（带连接圆点）；

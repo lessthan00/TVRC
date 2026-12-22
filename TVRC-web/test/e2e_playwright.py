@@ -325,9 +325,15 @@ def run_e2e() -> None:
             page.locator("#btnCloseDeviceModal").click()
             page.wait_for_selector("#deviceModal.hidden", state="attached")
 
-            # Library: multi-P expand, filter, search, import error detail, fav toggle
+            # Library: multi-P expand/collapse directory, filter, search, import error detail, fav toggle
             page.locator('#libraryGrid [data-action="expand"]').click()
             assert "P1 第一集" in page.locator("#libraryGrid").inner_text()
+            assert "收起目录" in page.locator('#libraryGrid [data-action="expand"]').inner_text()
+            # Clicking episode P2 queues full collection starting at index 1
+            page.locator('#libraryGrid [data-action="play-ep"][data-ep="BV1multi:102"]').click()
+            page.wait_for_function("document.querySelector('#sidebarPbText').textContent === '播放中'")
+            page.locator('#libraryGrid [data-action="expand"]').click()
+            assert "展开目录" in page.locator('#libraryGrid [data-action="expand"]').inner_text()
             page.locator('#libraryFilters [data-filter="直播"]').click()
             assert "直播测试间 A" in page.locator("#libraryGrid").inner_text()
             assert "多P合集测试" not in page.locator("#libraryGrid").inner_text()
@@ -371,15 +377,19 @@ def run_e2e() -> None:
             page.locator("#btnCloseDeviceModal").click()
             page.wait_for_selector("#deviceModal.hidden", state="attached")
 
-            # Schedule tab: create, edit, reorder, once/weekday toggle, switch, playlist modal, continuous policy
+            # Schedule tab: default temp, create, edit, reorder, search, filter, toggle, playlist modal, searchable idle rotation
             page.locator('#sidebarNav [data-tab="schedule"]').click()
             page.wait_for_selector("#tab-schedule.active")
             page.locator("#btnAddSchedule").click()
             page.wait_for_selector("#scheduleModal:not(.hidden)")
+            assert "临时" in page.locator("#schDaysHint").inner_text()
             page.locator("#schTitle").fill("测试定时")
             page.locator("#schTime").fill("21:45")
             page.locator('#schDays [data-day="1"]').click()
+            page.locator("#schPickerSearch").fill("直播测试")
+            assert page.locator("#schItemPicker .picker-row").count() == 1
             page.locator('#schItemPicker input[data-pick-id="live-21452505"]').check()
+            page.locator("#schPickerSearch").fill("")
             page.locator('#schItemPicker input[data-pick-id="video-BV1multi"]').check()
             # Reorder second item up
             page.locator('#schSelectedOrder button[data-ord="up"][data-idx="1"]').click()
@@ -388,29 +398,48 @@ def run_e2e() -> None:
             page.wait_for_selector("#scheduleModal.hidden", state="attached")
             page.wait_for_function("document.querySelector('#scheduleList').textContent.includes('测试定时')")
 
-            # Edit schedule back to once (toggle off day 1)
+            # Schedule search & filter
+            page.locator("#scheduleSearch").fill("不存在xyz")
+            assert "无匹配节目单" in page.locator("#scheduleList").inner_text()
+            page.locator("#scheduleSearch").fill("21:45")
+            assert "测试定时" in page.locator("#scheduleList").inner_text()
+            page.locator("#scheduleSearch").fill("")
+
+            # Edit schedule back to temporary (toggle off day 1)
             page.locator('#scheduleList [data-sch="edit"]').click()
             page.wait_for_selector("#scheduleModal:not(.hidden)")
             page.locator('#schDays [data-day="1"]').click()
-            assert "仅一次" in page.locator("#schDaysHint").inner_text()
+            assert "临时" in page.locator("#schDaysHint").inner_text()
             page.locator('#scheduleForm button[type="submit"]').click()
             page.wait_for_selector("#scheduleModal.hidden", state="attached")
-            page.wait_for_function("document.querySelector('#scheduleList').textContent.includes('仅一次')")
+            page.wait_for_function("document.querySelector('#scheduleList').textContent.includes('临时')")
 
-            # Toggle switch
+            # Toggle switch (off -> on)
             page.locator('#scheduleList [data-sch="toggle"]').click()
             page.wait_for_selector("#scheduleList .schedule-card.disabled")
+            page.locator('#scheduleFilters [data-sch-filter="已关闭"]').click()
+            assert "测试定时" in page.locator("#scheduleList").inner_text()
+            page.locator('#scheduleFilters [data-sch-filter="全部"]').click()
 
-            # Playlist modal
+            # Playlist modal with search
             page.locator("#btnStartPlaylist").click()
             page.wait_for_selector("#playlistModal:not(.hidden)")
+            page.locator("#plPickerSearch").fill("多P")
+            assert page.locator("#plItemPicker .picker-row").count() == 1
             page.locator("#btnClosePlaylistModal").click()
 
-            # Continuous playback policy drawer save
-            page.locator("#tab-schedule details.debug-drawer summary").first.click()
+            # Continuous playback policy drawer: searchable multi-video idle rotation
+            page.locator("#continuousDrawer > summary").click()
             page.locator("#cfgIdleRandomFav").check()
+            page.locator("#idleSearchInput").fill("多P")
+            assert page.locator("#idleItemPicker .picker-row").count() == 1
+            page.locator('#idleItemPicker input[data-idle-pick="video-BV1multi"]').check()
+            page.locator("#idleSearchInput").fill("")
+            page.locator('#idleItemPicker input[data-idle-pick="live-21452505"]').check()
+            assert "已选 2 项" in page.locator("#idleSelectedCount").inner_text()
             page.locator("#btnSaveContinuous").click()
             page.wait_for_timeout(150)
+            page.wait_for_function("document.querySelector('#continuousSummary').textContent.includes('2 项')")
 
             # Monitor tab: options 3-switch modal & badge sync
             page.locator('#sidebarNav [data-tab="monitor"]').click()
