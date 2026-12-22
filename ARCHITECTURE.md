@@ -133,7 +133,7 @@ flowchart LR
 | `POST /api/tv/local-media` | ADB 扫描 `/storage`、`/mnt/media_rw`、`/sdcard/Movies\|Download\|DCIM`（`-print0` 安全处理中文/空格/`#`） |
 | `POST /api/selftest` / `POST /api/tvs/check` | 系统自检 / 多台电视批量 TCP 检测 |
 | `GET /api/diagnostics/export` / `POST /api/diagnostics/clear` | 脱敏诊断包导出 `.txt` / 清空 |
-| `GET /api/auth/status` / `POST /api/auth/{login,logout,set-pin}` | 访问口令锁（**线上已开启**，口令哈希存 `data/state.json`，未登录调用 `/api/*` 返回 `401`；`/api/health` 与 `:8100` 拉流面不受影响） |
+| `GET /api/auth/status` / `POST /api/auth/{login,logout,set-pin}` | 应用级访问口令锁（**当前已关闭**，按用户决策统一迁至外层 `https://go.cdcy6.cn/` 网关层 Cookie/SSO 鉴权；`/api/health` 与 `:8100` 拉流面不受影响） |
 | `GET /api/douyin/cookie/status` / `POST\|DELETE /api/douyin/cookie` | 上传/粘贴解析 `cookie.txt`（支持 Netscape/JSON/`storage_state`/cURL/HTTP 头，`0600` 存 `data/douyin_cookie.json`），状态接口严格脱敏不回显值 |
 | `GET /api/proxy/cover?url=...` | 封面防盗链代理（严格白名单：`*.hdslb.com` / `*.bilivideo.com` / `*.ytimg.com` / `*.douyinpic.com` / `*.byteimg.com`；按域名匹配 Referer） |
 
@@ -212,11 +212,11 @@ cd /home/wsy/TVRC/TVRC-andrive && JAVA_HOME=/home/wsy/.local/jdk-17 bash ./gradl
 ## 8. 当前验证状态与剩余待办
 
 - **已验证通过**：
-  - `TVRC-web` 单测/集成 **35/35**、Playwright E2E（桌面+手机）全绿、公网 `https://tvrc.cdcy6.cn` 正常（`/api/state` 瘦身后 **`~49 KB`**，未登录拦截 **`401`**，口令锁已开启）；
+  - `TVRC-web` 单测/集成 **35/35**、Playwright E2E（桌面+手机）全绿、公网 `https://tvrc.cdcy6.cn` 正常（`/api/state` 瘦身后 **`~49 KB`**，应用级口令锁已按用户决策关闭、待外层 `go.cdcy6.cn` 统一 Cookie/SSO 网关接入）；
   - `TVRC-andrive` `:core:test` **231/231**、`:app:testDebugUnitTest` **69/69**、`assembleDebug` 成功（`app-debug.apk`，`1.4 MB`，已同步最新 **`app.js?v=20261222r`**）；
   - 小米电视 `MiTV4C`（`192.168.10.139:5555`，Android `6.0.1` / API `23`，`is.xyz.mpv 2025-08-25-release`）全链路真机验收通过（详见 [FIELD_TEST_REPORT.md](file:///home/wsy/TVRC/FIELD_TEST_REPORT.md)）：直播切换/抢播/失败保留/`allowOverride`/`autoWake`、强杀自动恢复、点播 `206`、断点续播 `--ei position`、多 P 队列、3×3 全部 9 个遥控键、节目单到点触发与自动关闭、重启续播/停播不续播、B 站 UP 主 `23191782` 全量 `1694/1694` 导入（`3.45s`）、YouTube `kPK1TVtO-Pk` 720p 双轨音画实播与 `@wujixuanshi` 频道 `2200` 条导入、抖音主页 `未明子` 导入（自动过滤图文笔记）与 `7720209718219771179` 1080p 原画实播（`206 Range`）。
 - **待硬件/用户确认的边界**：
   - **外置 U 盘实插**：当前电视未插 U 盘（`/mnt/media_rw` 为 `Permission denied`），插入后可复测 `sm list-volumes public` 与 `tv-local://` 长时播放；
   - **安卓 App 真机安装验证**：`app-debug.apk` 安装到真实手机后可验证局域网直连电视与长期前台保活；
   - **抖音 Cookie 维护**：`TVRC-web/data/douyin_cookie.json`（`0600` 权限，已在 `.gitignore` 排除）过期后由用户在网页「设置 → 高级与调试 → 抖音 Cookie」重新上传 `cookie.txt`；
-  - **访问口令安全**：线上口令锁已开启，**严禁将明文口令写入文档、日志或 Git**；如需修改/关闭请在网页「设置 → 高级与调试 → 访问口令」操作。
+  - **访问口令安全**：`tvrc.cdcy6.cn` 应用级口令锁已关闭（统一移至 `go.cdcy6.cn` 外层 Cookie/SSO 网关管理）；若临时重新开启，**严禁将明文口令写入文档、日志或 Git**。
